@@ -1,0 +1,150 @@
+from __future__ import annotations
+
+import re
+import time
+from typing import Any, Callable, TypeVar
+from urllib.parse import urlparse
+
+from spotipy import Spotify
+from spotipy.exceptions import SpotifyException
+
+from spotify_tools.models import PlaylistBackup, PlaylistInfo, TrackItem
+
+T = TypeVar("T")
+BATCH_SIZE = 100
+PLAYLIST_ID_RE = re.compile(r"^[A-Za-z0-9]{22}$")
+
+
+def with_retry(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+    last_error: SpotifyException | None = None
+    for _ in range(6):
+        try:
+            return fn(*args, **kwargs)
+        except SpotifyException as exc:
+            last_error = exc
+            if exc.http_status != 429:
+                raise
+            retry_after = 1
+            if exc.headers and exc.headers.get("Retry-After"):
+                try:
+                    retry_after = int(exc.headers["Retry-After"])
+                except (TypeError, ValueError):
+                    retry_after = 1
+            time.sleep(retry_after + 1)
+    assert last_error is not None
+    raise last_error
+
+
+def extract_playlist_id(value: str) -> str | None:
+    value = value.strip()
+    if PLAYLIST_ID_RE.fullmatch(value):
+        return value
+    if value.startswith("spotify:playlist:"):
+        return value.split(":")[-1]
+    parsed = urlparse(value)
+    if parsed.netloc.endswith("spotify.com"):
+        parts = [p for p in parsed.path.split("/") if p]
+        if len(parts) >= 2 and parts[0] == "playlist":
+            return parts[1].split("?")[0]
+    return None
+
+
+def paginate_playlists(sp: Spotify) -> list[dict[str, Any]]:
+    playlists: list[dict[str, Any]] = []
+    offset = 0
+    while True:
+        page = with_retry(sp.current_user_playlists, limit=50, offset=offset)
+        items = page.get("items") or []
+        playlists.extend(items)
+        if not page.get("next"):
+            break
+        offset += len(items)
+        if not items:
+            break
+    return playlists
+
+
+def resolve_playlist(sp: Spotify, query: str) -> dict[str, Any]:
+    playlist_id = extract_playlist_id(query)
+    if playlist_id:
+        return with_retry(sp.playlist, playlist_id)
+
+    needle = query.strip().casefold()
+    matches = [p for p in paginate_playlists(sp) if (p.get("name") or "").casefold() == needle]
+    if len(matches) == 1:
+        return with_retry(sp.playlist, matches[0]["id"])
+    if len(matches) > 1:
+        ids = ", ".join(p["id"] for p in matches)
+        raise SystemExit(f"Multiple playlists named '{query}'. Use an ID instead: {ids}")
+    raise SystemExit(f"Playlist not found: {query}")
+
+
+def fetch_playlist_items(sp: Spotify, playlist_id: str) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    offset = 0
+    while True:
+        page = with_retry(
+            sp.playlist_items,
+            playlist_id,
+            offset=offset,
+            limit=100,
+            additional_types="track,episode",
+        )
+        batch = page.get("items") or []
+        items.extend(batch)
+        if not page.get("next"):
+            break
+        offset += len(batch)
+        if not batch:
+            break
+    return items
+
+
+def build_backup(sp: Spotify, playlist_ref: str) -> PlaylistBackup:
+    playlist = resolve_playlist(sp, playlist_ref)
+    raw_items = fetch_playlist_items(sp, playlist["id"])
+    tracks = [TrackItem.from_spotify_item(item, i) for i, item in enumerate(raw_items)]
+    return PlaylistBackup(playlist=PlaylistInfo.from_spotify(playlist), tracks=tracks)
+
+
+def _chunks(values: list[str], size: int = BATCH_SIZE):
+    for i in range(0, len(values), size):
+        yield values[i : i + size]
+
+
+def replace_playlist_tracks(sp: Spotify, playlist_id: str, uris: list[str]) -> None:
+    if not uris:
+        with_retry(sp.playlist_replace_items, playlist_id, [])
+        return
+    first, rest = uris[:BATCH_SIZE], uris[BATCH_SIZE:]
+    with_retry(sp.playlist_replace_items, playlist_id, first)
+    for chunk in _chunks(rest):
+        with_retry(sp.playlist_add_items, playlist_id, chunk)
+
+
+def add_playlist_tracks(sp: Spotify, playlist_id: str, uris: list[str]) -> None:
+    for chunk in _chunks(uris):
+        with_retry(sp.playlist_add_items, playlist_id, chunk)
+
+
+def create_playlist_from_backup(
+    sp: Spotify,
+    backup: PlaylistBackup,
+    name: str | None = None,
+) -> dict[str, Any]:
+    me = with_retry(sp.current_user)
+    user_id = me["id"]
+    playlist_name = name or backup.playlist.name
+    existing_names = {(p.get("name") or "") for p in paginate_playlists(sp)}
+    if playlist_name in existing_names:
+        playlist_name = f"{playlist_name} (restored)"
+    created = with_retry(
+        sp.user_playlist_create,
+        user_id,
+        playlist_name,
+        public=backup.playlist.public,
+        collaborative=False,
+        description=backup.playlist.description or "",
+    )
+    add_playlist_tracks(sp, created["id"], backup.restorable_uris())
+    return created
