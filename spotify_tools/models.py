@@ -47,7 +47,7 @@ class TrackItem:
 
     @classmethod
     def from_spotify_item(cls, item: dict[str, Any], position: int) -> TrackItem:
-        track = item.get("track") or {}
+        track = item.get("item") or item.get("track") or {}
         album = track.get("album") or {}
         artists = [a.get("name") or "" for a in (track.get("artists") or [])]
         is_local = bool(track.get("is_local") or item.get("is_local"))

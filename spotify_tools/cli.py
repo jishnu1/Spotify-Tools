@@ -16,6 +16,17 @@ from spotify_tools.storage import get_store
 
 
 def main(argv: list[str] | None = None) -> int:
+    if sys.stdout and hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    if sys.stderr and hasattr(sys.stderr, "reconfigure"):
+        try:
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
     parser = argparse.ArgumentParser(prog="spotify_tools", description="Backup and restore Spotify playlists")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -60,7 +71,7 @@ def cmd_playlists(_args: argparse.Namespace) -> int:
     rows = [
         [
             playlist["id"],
-            str((playlist.get("tracks") or {}).get("total", "?")),
+            str((playlist.get("tracks") or playlist.get("items") or {}).get("total", "?")),
             playlist.get("name") or "",
         ]
         for playlist in playlists

@@ -82,10 +82,11 @@ def resolve_playlist(sp: Spotify, query: str) -> dict[str, Any]:
 def fetch_playlist_items(sp: Spotify, playlist_id: str) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     offset = 0
+    plid = sp._get_id("playlist", playlist_id)
     while True:
         page = with_retry(
-            sp.playlist_items,
-            playlist_id,
+            sp._get,
+            f"playlists/{plid}/items",
             offset=offset,
             limit=100,
             additional_types="track,episode",
@@ -113,18 +114,20 @@ def _chunks(values: list[str], size: int = BATCH_SIZE):
 
 
 def replace_playlist_tracks(sp: Spotify, playlist_id: str, uris: list[str]) -> None:
+    plid = sp._get_id("playlist", playlist_id)
     if not uris:
-        with_retry(sp.playlist_replace_items, playlist_id, [])
+        with_retry(sp._put, f"playlists/{plid}/items", payload={"uris": []})
         return
     first, rest = uris[:BATCH_SIZE], uris[BATCH_SIZE:]
-    with_retry(sp.playlist_replace_items, playlist_id, first)
+    with_retry(sp._put, f"playlists/{plid}/items", payload={"uris": first})
     for chunk in _chunks(rest):
-        with_retry(sp.playlist_add_items, playlist_id, chunk)
+        with_retry(sp._post, f"playlists/{plid}/items", payload=chunk)
 
 
 def add_playlist_tracks(sp: Spotify, playlist_id: str, uris: list[str]) -> None:
+    plid = sp._get_id("playlist", playlist_id)
     for chunk in _chunks(uris):
-        with_retry(sp.playlist_add_items, playlist_id, chunk)
+        with_retry(sp._post, f"playlists/{plid}/items", payload=chunk)
 
 
 def create_playlist_from_backup(
@@ -132,19 +135,19 @@ def create_playlist_from_backup(
     backup: PlaylistBackup,
     name: str | None = None,
 ) -> dict[str, Any]:
-    me = with_retry(sp.current_user)
-    user_id = me["id"]
     playlist_name = name or backup.playlist.name
     existing_names = {(p.get("name") or "") for p in paginate_playlists(sp)}
     if playlist_name in existing_names:
         playlist_name = f"{playlist_name} (restored)"
     created = with_retry(
-        sp.user_playlist_create,
-        user_id,
-        playlist_name,
-        public=backup.playlist.public,
-        collaborative=False,
-        description=backup.playlist.description or "",
+        sp._post,
+        "me/playlists",
+        payload={
+            "name": playlist_name,
+            "public": backup.playlist.public,
+            "collaborative": False,
+            "description": backup.playlist.description or "",
+        },
     )
     add_playlist_tracks(sp, created["id"], backup.restorable_uris())
     return created
