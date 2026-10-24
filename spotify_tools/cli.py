@@ -9,6 +9,7 @@ from spotify_tools.models import PlaylistBackup
 from spotify_tools.spotify import (
     build_backup,
     create_playlist_from_backup,
+    extract_playlist_id,
     paginate_playlists,
     replace_playlist_tracks,
     resolve_playlist,
@@ -65,6 +66,13 @@ def main(argv: list[str] | None = None) -> int:
     restore_p.add_argument("--mode", required=True, choices=("replace", "create"))
     restore_p.add_argument("--playlist", help="Target playlist ID/URL/name (replace mode)")
 
+    delete_p = sub.add_parser("delete", aliases=["rm", "remove"], help="Delete saved backup(s)")
+    del_group = delete_p.add_mutually_exclusive_group(required=True)
+    del_group.add_argument("--backup", help="Backup ID, timestamp/filename, or JSON file path to delete")
+    del_group.add_argument("--playlist", help="Delete all backups for a playlist (ID, URL, or name)")
+    del_group.add_argument("--all", action="store_true", help="Delete all saved backups")
+    delete_p.add_argument("-y", "--yes", action="store_true", help="Skip confirmation prompt")
+
     args = parser.parse_args(argv)
     handlers = {
         "login": cmd_login,
@@ -74,6 +82,9 @@ def main(argv: list[str] | None = None) -> int:
         "backupall": cmd_backup_all,
         "backups": cmd_backups,
         "restore": cmd_restore,
+        "delete": cmd_delete,
+        "rm": cmd_delete,
+        "remove": cmd_delete,
     }
     return handlers[args.command](args)
 
@@ -277,6 +288,96 @@ def cmd_restore(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_delete(args: argparse.Namespace) -> int:
+    store = get_store()
+
+    if args.backup:
+        try:
+            backup = store.get(args.backup)
+        except FileNotFoundError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+
+        if not getattr(args, "yes", False):
+            prompt = f"Delete backup {backup.backup_id} for playlist \"{backup.playlist.name}\"?"
+            if not _confirm(prompt):
+                print("Deletion cancelled.")
+                return 0
+
+        meta = store.delete(args.backup)
+        print(f"Deleted backup {meta.backup_id}")
+        print(f"Playlist: {meta.playlist_name} ({meta.playlist_id})")
+        if meta.path:
+            print(f"File: {meta.path}")
+        return 0
+
+    if args.playlist:
+        target_ref = args.playlist
+        playlist_id = extract_playlist_id(target_ref)
+        metas = store.list(playlist_id) if playlist_id else []
+
+        if not metas:
+            all_metas = store.list()
+            matched_id = None
+            for m in all_metas:
+                if m.playlist_id == target_ref or m.playlist_name.casefold() == target_ref.casefold():
+                    matched_id = m.playlist_id
+                    break
+            if matched_id:
+                playlist_id = matched_id
+                metas = store.list(playlist_id)
+
+        if not metas:
+            try:
+                sp = get_spotify_client()
+                resolved = resolve_playlist(sp, target_ref)
+                playlist_id = resolved["id"]
+                metas = store.list(playlist_id)
+            except Exception:
+                pass
+
+        if not metas:
+            print(f"No backups found for playlist: {target_ref}")
+            return 0
+
+        pl_name = metas[0].playlist_name
+        if not getattr(args, "yes", False):
+            prompt = f"Delete {len(metas)} backup(s) for playlist \"{pl_name}\" ({playlist_id})?"
+            if not _confirm(prompt):
+                print("Deletion cancelled.")
+                return 0
+
+        deleted = store.delete_all(playlist_id)
+        print(f"Deleted {len(deleted)} backup(s) for playlist \"{pl_name}\" ({playlist_id}).")
+        return 0
+
+    if getattr(args, "all", False):
+        metas = store.list()
+        if not metas:
+            print("No backups found.")
+            return 0
+
+        if not getattr(args, "yes", False):
+            prompt = f"Delete all {len(metas)} backup(s) across all playlists?"
+            if not _confirm(prompt):
+                print("Deletion cancelled.")
+                return 0
+
+        deleted = store.delete_all()
+        print(f"Deleted {len(deleted)} backup(s).")
+        return 0
+
+    return 0
+
+
+def _confirm(prompt: str) -> bool:
+    try:
+        answer = input(f"{prompt} [y/N] ").strip().casefold()
+        return answer in {"y", "yes"}
+    except (EOFError, KeyboardInterrupt):
+        return False
+
+
 def _print_table(headers: list[str], rows: list[list[str]]) -> None:
     widths = [len(header) for header in headers]
     for row in rows:
@@ -293,5 +394,4 @@ def _confirm_replace(backup: PlaylistBackup, target: dict) -> bool:
     print("Restore target does not match the backed-up playlist:")
     print(f"  backup: {backup.playlist.name} ({backup.playlist.id})")
     print(f"  target: {target.get('name')} ({target['id']})")
-    answer = input("Replace tracks on the target playlist anyway? [y/N] ").strip().casefold()
-    return answer in {"y", "yes"}
+    return _confirm("Replace tracks on the target playlist anyway?")

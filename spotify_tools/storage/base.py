@@ -25,3 +25,9 @@ class BackupStore(Protocol):
 
     def list(self, playlist_id: str | None = None) -> list[BackupMeta]:
         ...
+
+    def delete(self, backup_id_or_path: str) -> BackupMeta:
+        ...
+
+    def delete_all(self, playlist_id: str | None = None) -> list[BackupMeta]:
+        ...

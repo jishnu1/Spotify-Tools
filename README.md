@@ -107,7 +107,6 @@ python -m spotify_tools backups --playlist <id|url|name>
 
 ---
 
-### 5. Restore a Playlist
 ### 6. Restore a Playlist
 
 Restore a playlist snapshot using its Backup ID or the path to its JSON file.
@@ -136,6 +135,29 @@ python -m spotify_tools restore --backup <backup_id|path> --mode replace --playl
 
 ---
 
+### 7. Delete Saved Backup(s)
+
+Delete one or more saved local backups:
+
+```bash
+# Delete a specific backup by Backup ID, timestamp/filename, or file path
+python -m spotify_tools delete --backup <backup_id|filename|path>
+
+# Delete all backups for a specific playlist
+python -m spotify_tools delete --playlist <id|url|name>
+
+# Delete all backups across all playlists
+python -m spotify_tools delete --all
+
+# Skip interactive confirmation prompt
+python -m spotify_tools delete --backup <backup_id> -y
+
+# Aliases: 'rm' and 'remove' work identically
+python -m spotify_tools rm --backup <backup_id>
+```
+
+---
+
 ## Implementation Checklist
 
 ### Core Features
@@ -149,8 +171,8 @@ python -m spotify_tools restore --backup <backup_id|path> --mode replace --playl
 - [x] Playlist restoration to a new playlist (`restore --mode create`)
 - [x] Playlist restoration replacing existing playlist tracks (`restore --mode replace`)
 - [x] Safeguard prompt when replacing tracks on mismatched target playlists
-- [ ] Bulk backup command (backup all user playlists at once)
 - [x] Bulk backup command (backup all user playlists at once)
+- [x] Delete saved backup(s) command (`delete` / `rm` / `remove`)
 - [ ] Backup "Liked Songs" / saved library tracks
 - [ ] Backup diff tool (compare snapshots to view added / removed tracks over time)
 - [ ] Playlist deduplication and cleanup tool (find and remove duplicate tracks)
