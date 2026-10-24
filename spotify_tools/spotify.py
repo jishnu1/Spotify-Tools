@@ -54,12 +54,13 @@ def paginate_playlists(sp: Spotify) -> list[dict[str, Any]]:
     offset = 0
     while True:
         page = with_retry(sp.current_user_playlists, limit=50, offset=offset)
-        items = page.get("items") or []
+        items = [item for item in (page.get("items") or []) if item and item.get("id")]
         playlists.extend(items)
         if not page.get("next"):
             break
-        offset += len(items)
-        if not items:
+        raw_batch = page.get("items") or []
+        offset += len(raw_batch)
+        if not raw_batch:
             break
     return playlists
 
@@ -91,18 +92,22 @@ def fetch_playlist_items(sp: Spotify, playlist_id: str) -> list[dict[str, Any]]:
             limit=100,
             additional_types="track,episode",
         )
-        batch = page.get("items") or []
+        raw_batch = page.get("items") or []
+        batch = [item for item in raw_batch if item]
         items.extend(batch)
         if not page.get("next"):
             break
-        offset += len(batch)
-        if not batch:
+        offset += len(raw_batch)
+        if not raw_batch:
             break
     return items
 
 
-def build_backup(sp: Spotify, playlist_ref: str) -> PlaylistBackup:
-    playlist = resolve_playlist(sp, playlist_ref)
+def build_backup(sp: Spotify, playlist_ref_or_dict: str | dict[str, Any]) -> PlaylistBackup:
+    if isinstance(playlist_ref_or_dict, dict):
+        playlist = playlist_ref_or_dict
+    else:
+        playlist = resolve_playlist(sp, playlist_ref_or_dict)
     raw_items = fetch_playlist_items(sp, playlist["id"])
     tracks = [TrackItem.from_spotify_item(item, i) for i, item in enumerate(raw_items)]
     return PlaylistBackup(playlist=PlaylistInfo.from_spotify(playlist), tracks=tracks)

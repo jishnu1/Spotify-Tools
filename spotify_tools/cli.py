@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 
 from spotify_tools.auth import get_spotify_client
 from spotify_tools.models import PlaylistBackup
@@ -31,10 +32,30 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("login", help="Authenticate with Spotify")
-    sub.add_parser("playlists", help="List your playlists")
 
-    backup_p = sub.add_parser("backup", help="Save a playlist snapshot to JSON")
-    backup_p.add_argument("--playlist", required=True, help="Playlist ID, URL, or exact name")
+    playlists_p = sub.add_parser("playlists", help="List your playlists")
+    pl_vis_group = playlists_p.add_mutually_exclusive_group()
+    pl_vis_group.add_argument("--public-only", "--public", action="store_true", dest="public_only", help="List only public playlists")
+    pl_vis_group.add_argument("--private-only", "--private", action="store_true", dest="private_only", help="List only private playlists")
+
+    backup_p = sub.add_parser("backup", help="Save playlist snapshot(s) to JSON")
+    backup_group = backup_p.add_mutually_exclusive_group(required=True)
+    backup_group.add_argument("--playlist", help="Playlist ID, URL, or exact name")
+    backup_group.add_argument("--all", action="store_true", help="Backup all playlists in your library")
+    backup_p.add_argument("--owned-only", action="store_true", help="Only backup playlists owned by you (when using --all)")
+    backup_p.add_argument("--skip-empty", action="store_true", help="Skip playlists with 0 tracks (when using --all)")
+    backup_p.add_argument("--delay", type=float, default=0.0, help="Delay in seconds between backups (when using --all)")
+    bk_vis_group = backup_p.add_mutually_exclusive_group()
+    bk_vis_group.add_argument("--public-only", "--public", action="store_true", dest="public_only", help="Only backup public playlists (when using --all)")
+    bk_vis_group.add_argument("--private-only", "--private", action="store_true", dest="private_only", help="Only backup private playlists (when using --all)")
+
+    backup_all_p = sub.add_parser("backup-all", aliases=["backupall"], help="Backup all playlists in your library at once")
+    backup_all_p.add_argument("--owned-only", action="store_true", help="Only backup playlists owned by you")
+    backup_all_p.add_argument("--skip-empty", action="store_true", help="Skip playlists with 0 tracks")
+    backup_all_p.add_argument("--delay", type=float, default=0.0, help="Delay in seconds between backups")
+    bkall_vis_group = backup_all_p.add_mutually_exclusive_group()
+    bkall_vis_group.add_argument("--public-only", "--public", action="store_true", dest="public_only", help="Only backup public playlists")
+    bkall_vis_group.add_argument("--private-only", "--private", action="store_true", dest="private_only", help="Only backup private playlists")
 
     backups_p = sub.add_parser("backups", help="List saved backups")
     backups_p.add_argument("--playlist", help="Filter by playlist ID, URL, or name")
@@ -49,6 +70,8 @@ def main(argv: list[str] | None = None) -> int:
         "login": cmd_login,
         "playlists": cmd_playlists,
         "backup": cmd_backup,
+        "backup-all": cmd_backup_all,
+        "backupall": cmd_backup_all,
         "backups": cmd_backups,
         "restore": cmd_restore,
     }
@@ -62,35 +85,138 @@ def cmd_login(_args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_playlists(_args: argparse.Namespace) -> int:
+def cmd_playlists(args: argparse.Namespace) -> int:
     sp = get_spotify_client()
     playlists = paginate_playlists(sp)
     if not playlists:
         print("No playlists found.")
         return 0
+
+    if getattr(args, "public_only", False):
+        playlists = [p for p in playlists if bool(p.get("public"))]
+    elif getattr(args, "private_only", False):
+        playlists = [p for p in playlists if not bool(p.get("public"))]
+
+    if not playlists:
+        print("No matching playlists found.")
+        return 0
+
     rows = [
         [
             playlist["id"],
             str((playlist.get("tracks") or playlist.get("items") or {}).get("total", "?")),
+            "public" if playlist.get("public") else "private",
             playlist.get("name") or "",
         ]
         for playlist in playlists
     ]
-    _print_table(["ID", "TRACKS", "NAME"], rows)
+    _print_table(["ID", "TRACKS", "VISIBILITY", "NAME"], rows)
     return 0
 
 
 def cmd_backup(args: argparse.Namespace) -> int:
+    if getattr(args, "all", False):
+        return cmd_backup_all(args)
     sp = get_spotify_client()
     store = get_store()
     backup = build_backup(sp, args.playlist)
     meta = store.save(backup)
     skipped = backup.skipped_count()
+    visibility = "public" if backup.playlist.public else "private"
     print(f"Saved backup {meta.backup_id}")
-    print(f"Playlist: {backup.playlist.name} ({backup.playlist.id})")
+    print(f"Playlist: {backup.playlist.name} ({backup.playlist.id}) [{visibility}]")
     print(f"Tracks: {meta.track_count} (skipped local/unavailable: {skipped})")
     if meta.path:
         print(f"File: {meta.path}")
+    return 0
+
+
+def cmd_backup_all(args: argparse.Namespace) -> int:
+    sp = get_spotify_client()
+    store = get_store()
+
+    print("Fetching playlists from your library...")
+    playlists = paginate_playlists(sp)
+    if not playlists:
+        print("No playlists found.")
+        return 0
+
+    owned_only = getattr(args, "owned_only", False)
+    if owned_only:
+        me = sp.current_user()
+        my_id = me.get("id")
+        playlists = [p for p in playlists if (p.get("owner") or {}).get("id") == my_id]
+        if not playlists:
+            print(f"No playlists found owned by {my_id}.")
+            return 0
+
+    public_only = getattr(args, "public_only", False)
+    private_only = getattr(args, "private_only", False)
+    if public_only:
+        playlists = [p for p in playlists if bool(p.get("public"))]
+        if not playlists:
+            print("No public playlists found.")
+            return 0
+    elif private_only:
+        playlists = [p for p in playlists if not bool(p.get("public"))]
+        if not playlists:
+            print("No private playlists found.")
+            return 0
+
+    skip_empty = getattr(args, "skip_empty", False)
+    if skip_empty:
+        playlists = [
+            p for p in playlists
+            if (p.get("tracks") or p.get("items") or {}).get("total", 0) > 0
+        ]
+        if not playlists:
+            print("No non-empty playlists found.")
+            return 0
+
+    total = len(playlists)
+    filters = []
+    if owned_only:
+        filters.append("owned only")
+    if public_only:
+        filters.append("public only")
+    elif private_only:
+        filters.append("private only")
+    filter_str = f" ({', '.join(filters)})" if filters else ""
+    print(f"Found {total} playlist{'s' if total != 1 else ''}{filter_str} to back up.\n")
+
+    success_count = 0
+    fail_count = 0
+    failed_playlists: list[tuple[str, str]] = []
+    delay = getattr(args, "delay", 0.0) or 0.0
+
+    for idx, playlist in enumerate(playlists, 1):
+        name = playlist.get("name") or "Untitled"
+        plid = playlist.get("id", "unknown")
+        visibility = "public" if playlist.get("public") else "private"
+        print(f"[{idx}/{total}] Backing up \"{name}\" ({plid}) [{visibility}]...", end=" ", flush=True)
+
+        try:
+            backup = build_backup(sp, playlist)
+            meta = store.save(backup)
+            skipped = backup.skipped_count()
+            skip_msg = f", skipped: {skipped}" if skipped else ""
+            print(f"done ({meta.track_count} tracks{skip_msg})")
+            success_count += 1
+        except Exception as exc:
+            print(f"FAILED: {exc}")
+            fail_count += 1
+            failed_playlists.append((name, str(exc)))
+
+        if delay > 0 and idx < total:
+            time.sleep(delay)
+
+    print("\n" + "=" * 50)
+    print(f"Bulk backup complete: {success_count} succeeded, {fail_count} failed.")
+    if failed_playlists:
+        print("Failed playlists:")
+        for name, err in failed_playlists:
+            print(f"  - {name}: {err}")
+        return 1
     return 0
 
 
