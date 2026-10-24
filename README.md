@@ -1,0 +1,182 @@
+# Spotify Tools
+
+A CLI toolkit for backing up, managing, and restoring Spotify playlists.
+
+> **Note:** This document currently serves as a command reference and development roadmap. It will be expanded into a full README with complete project descriptions and setup instructions.
+
+---
+
+## Commands to Run
+
+Execute commands using Python's module syntax:
+
+```bash
+python -m spotify_tools <command> [options]
+```
+
+### 1. Authentication
+
+Authenticate your Spotify account via OAuth:
+
+```bash
+python -m spotify_tools login
+```
+
+*Opens Spotify authorization in your browser and caches access tokens locally in* `.cache`*.*
+
+---
+
+### 2. List Playlists
+
+List all playlists in your Spotify library:
+
+```bash
+# List all playlists
+python -m spotify_tools playlists
+
+# Filter by visibility
+python -m spotify_tools playlists --public
+python -m spotify_tools playlists --private
+```
+
+*Outputs a table showing Playlist ID, track count, visibility (`public` or `private`), and playlist name.*
+
+---
+
+### 3. Backup a Playlist
+
+Create a timestamped JSON snapshot of a playlist's metadata and tracks:
+
+```bash
+python -m spotify_tools backup --playlist <id|url|name>
+```
+
+- `<id|url|name>`: Accepts a 22-character Spotify playlist ID, a Spotify playlist share URL, or the exact playlist name.
+- Backups are stored in `data/backups/<playlist_id>/<timestamp>.json`.
+- Automatically handles pagination, rate limits, and skips local/unavailable tracks.
+
+---
+
+### 4. Bulk Backup (All Playlists)
+
+Backup all playlists in your Spotify library in a single command:
+
+```bash
+# Backup all playlists in your library
+python -m spotify_tools backup-all
+
+# Or using the backup command with --all
+python -m spotify_tools backup --all
+
+# Backup only public playlists (skips private playlists)
+python -m spotify_tools backup-all --public-only
+# (or using alias: python -m spotify_tools backup-all --public)
+
+# Backup only private playlists
+python -m spotify_tools backup-all --private-only
+
+# Backup only playlists owned by you (skips followed playlists)
+python -m spotify_tools backup-all --owned-only
+
+# Skip empty playlists
+python -m spotify_tools backup-all --skip-empty
+
+# Optional delay (in seconds) between playlists to throttle API requests
+python -m spotify_tools backup-all --delay 1.0
+```
+
+- Sequentially backs up playlists into `data/backups/<playlist_id>/<timestamp>.json`.
+- Reports real-time progress, visibility status, track counts, and skipped items per playlist.
+- Continues gracefully on individual playlist errors and outputs a summary of successes and failures upon completion.
+
+---
+
+### 5. List Saved Backups
+
+Inspect your saved local backups:
+
+```bash
+# List all backups across all playlists
+python -m spotify_tools backups
+
+# Filter backups for a specific playlist
+python -m spotify_tools backups --playlist <id|url|name>
+```
+
+*Displays a table with Backup ID, backup timestamp, track count, playlist name, ID, and file path.*
+
+---
+
+### 5. Restore a Playlist
+### 6. Restore a Playlist
+
+Restore a playlist snapshot using its Backup ID or the path to its JSON file.
+
+#### Mode A: Create a New Playlist (`--mode create`)
+
+Creates a new playlist containing the tracks from the backup:
+
+```bash
+python -m spotify_tools restore --backup <backup_id|path> --mode create
+```
+
+*(If a playlist with the same name already exists in your account,* `(restored)` *is appended).*
+
+#### Mode B: Replace an Existing Playlist (`--mode replace`)
+
+Overwrites tracks on an existing playlist with the tracks from the backup:
+
+```bash
+# Restores into the original backed-up playlist:
+python -m spotify_tools restore --backup <backup_id|path> --mode replace
+
+# Restores into a different target playlist (requires interactive confirmation):
+python -m spotify_tools restore --backup <backup_id|path> --mode replace --playlist <id|url|name>
+```
+
+---
+
+## Implementation Checklist
+
+### Core Features
+
+- [x] Spotify OAuth 2.0 authorization with automatic token refresh (`auth.py`)
+- [x] Paginated playlist listing (`playlists` command)
+- [x] Full snapshot backup of playlist metadata and tracks to JSON (`backup` command)
+- [x] API rate-limit exponential backoff retry handler (`429` retry handling)
+- [x] Batch playlist modification handling (100 tracks per API chunk)
+- [x] Backup listing with optional playlist filtering (`backups` command)
+- [x] Playlist restoration to a new playlist (`restore --mode create`)
+- [x] Playlist restoration replacing existing playlist tracks (`restore --mode replace`)
+- [x] Safeguard prompt when replacing tracks on mismatched target playlists
+- [ ] Bulk backup command (backup all user playlists at once)
+- [x] Bulk backup command (backup all user playlists at once)
+- [ ] Backup "Liked Songs" / saved library tracks
+- [ ] Backup diff tool (compare snapshots to view added / removed tracks over time)
+- [ ] Playlist deduplication and cleanup tool (find and remove duplicate tracks)
+- [ ] Incremental synchronization (sync tracks without wiping the destination playlist)
+
+### Storage & Export
+
+- [x] JSON file-based backup storage (`JsonBackupStore`)
+- [x] Abstract storage interface (`BackupStore` protocol) for backend extensibility
+- [ ] SQLite database storage backend
+- [ ] Export backups to CSV, Excel, or Markdown table
+- [ ] Import playlists from external file formats (CSV, M3U, plain text track lists)
+
+### CLI & Usability
+
+- [x] Subcommand-based CLI interface (`spotify_tools`)
+- [ ] Interactive terminal selection (FZF or arrow-key picker for playlists and backups)
+- [ ] Progress indicators / progress bar (`rich` or `tqdm`) for large playlists
+- [ ] Dry-run option (`--dry-run`) for restore operations
+- [ ] Automated / scheduled periodic backups (cron or background task integration)
+
+### Documentation & Packaging
+
+- [ ] Step-by-step Spotify Developer Dashboard setup guide (Client ID, Secret, Redirect URI)
+- [ ] Configuration guide for `.env` file
+- [ ] Project packaging (`pyproject.toml` or `setup.py`) for `pip install -e .`
+- [ ] Test suite with unit and integration tests (`pytest`)
+- [ ] Final comprehensive README with architecture overview and troubleshooting guide
+
