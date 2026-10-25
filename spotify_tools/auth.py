@@ -8,7 +8,8 @@ from spotipy.oauth2 import SpotifyOAuth
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SCOPES = (
     "playlist-read-private playlist-read-collaborative "
-    "playlist-modify-public playlist-modify-private"
+    "playlist-modify-public playlist-modify-private "
+    "user-library-read user-library-modify"
 )
 
 
