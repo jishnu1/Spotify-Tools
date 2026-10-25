@@ -182,7 +182,7 @@ python -m spotify_tools rm --backup <backup_id>
 
 - [x] JSON file-based backup storage (`JsonBackupStore`)
 - [x] Abstract storage interface (`BackupStore` protocol) for backend extensibility
-- [ ] SQLite database storage backend
+- [x] SQLite database storage backend (`SqliteBackupStore`)
 - [ ] Export backups to CSV, Excel, or Markdown table
 - [ ] Import playlists from external file formats (CSV, M3U, plain text track lists)
 
