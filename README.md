@@ -83,6 +83,9 @@ python -m spotify_tools backup-all --skip-empty
 
 # Optional delay (in seconds) between playlists to throttle API requests
 python -m spotify_tools backup-all --delay 1.0
+
+# Also include Liked Songs in bulk backup
+python -m spotify_tools backup-all --include-liked
 ```
 
 - Sequentially backs up playlists into `data/backups/<playlist_id>/<timestamp>.json`.
@@ -91,7 +94,34 @@ python -m spotify_tools backup-all --delay 1.0
 
 ---
 
-### 5. List Saved Backups
+### 5. Backup "Liked Songs" (Saved Library Tracks)
+
+Backup your complete Spotify "Liked Songs" / saved library tracks:
+
+```bash
+# Backup Liked Songs using dedicated command
+python -m spotify_tools backup-liked
+
+# Or using alias
+python -m spotify_tools backupliked
+
+# Or using the backup command with --liked / --liked-songs
+python -m spotify_tools backup --liked
+python -m spotify_tools backup --liked-songs
+
+# Or passing "liked" or "Liked Songs" to --playlist
+python -m spotify_tools backup --playlist liked
+python -m spotify_tools backup --playlist "Liked Songs"
+```
+
+- Fetches all saved tracks in batches of 50 via Spotify's Library API (`user-library-read` scope).
+- Preserves track metadata, album information, artists, and original `added_at` timestamps.
+- Automatically handles pagination, rate limits, and skips local/unavailable tracks.
+- Backups are stored in `data/backups/liked/<timestamp>.json` (or in SQLite if configured).
+
+---
+
+### 6. List Saved Backups
 
 Inspect your saved local backups:
 
@@ -101,19 +131,23 @@ python -m spotify_tools backups
 
 # Filter backups for a specific playlist
 python -m spotify_tools backups --playlist <id|url|name>
+
+# Filter backups specifically for Liked Songs
+python -m spotify_tools backups --liked
+python -m spotify_tools backups --playlist liked
 ```
 
 *Displays a table with Backup ID, backup timestamp, track count, playlist name, ID, and file path.*
 
 ---
 
-### 6. Restore a Playlist
+### 7. Restore a Playlist
 
 Restore a playlist snapshot using its Backup ID or the path to its JSON file.
 
 #### Mode A: Create a New Playlist (`--mode create`)
 
-Creates a new playlist containing the tracks from the backup:
+Creates a new playlist containing the tracks from the backup (works for both playlists and Liked Songs backups):
 
 ```bash
 python -m spotify_tools restore --backup <backup_id|path> --mode create
@@ -135,7 +169,7 @@ python -m spotify_tools restore --backup <backup_id|path> --mode replace --playl
 
 ---
 
-### 7. Delete Saved Backup(s)
+### 8. Delete Saved Backup(s)
 
 Delete one or more saved local backups:
 
@@ -145,6 +179,10 @@ python -m spotify_tools delete --backup <backup_id|filename|path>
 
 # Delete all backups for a specific playlist
 python -m spotify_tools delete --playlist <id|url|name>
+
+# Delete all backups for Liked Songs
+python -m spotify_tools delete --liked
+python -m spotify_tools delete --playlist liked
 
 # Delete all backups across all playlists
 python -m spotify_tools delete --all
@@ -173,7 +211,7 @@ python -m spotify_tools rm --backup <backup_id>
 - [x] Safeguard prompt when replacing tracks on mismatched target playlists
 - [x] Bulk backup command (backup all user playlists at once)
 - [x] Delete saved backup(s) command (`delete` / `rm` / `remove`)
-- [ ] Backup "Liked Songs" / saved library tracks
+- [x] Backup "Liked Songs" / saved library tracks (`backup-liked` / `backup --liked`)
 - [ ] Backup diff tool (compare snapshots to view added / removed tracks over time)
 - [ ] Playlist deduplication and cleanup tool (find and remove duplicate tracks)
 - [ ] Incremental synchronization (sync tracks without wiping the destination playlist)

@@ -13,6 +13,27 @@ from spotify_tools.models import PlaylistBackup, PlaylistInfo, TrackItem
 T = TypeVar("T")
 BATCH_SIZE = 100
 PLAYLIST_ID_RE = re.compile(r"^[A-Za-z0-9]{22}$")
+LIKED_SONGS_ID = "liked"
+LIKED_SONGS_NAME = "Liked Songs"
+
+
+def is_liked_songs_ref(value: str | None) -> bool:
+    if not value or not isinstance(value, str):
+        return False
+    v = value.strip().casefold()
+    if v in {"liked", "liked-songs", "liked_songs", "liked songs", "collection", "saved", "saved-tracks"}:
+        return True
+    if v == "spotify:collection:tracks" or (v.startswith("spotify:user:") and v.endswith(":collection")):
+        return True
+    try:
+        parsed = urlparse(value.strip())
+        if parsed.netloc.endswith("spotify.com"):
+            parts = [p for p in parsed.path.split("/") if p]
+            if len(parts) >= 1 and parts[0] == "collection":
+                return True
+    except Exception:
+        pass
+    return False
 
 
 def with_retry(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
@@ -66,6 +87,17 @@ def paginate_playlists(sp: Spotify) -> list[dict[str, Any]]:
 
 
 def resolve_playlist(sp: Spotify, query: str) -> dict[str, Any]:
+    if is_liked_songs_ref(query):
+        return {
+            "id": LIKED_SONGS_ID,
+            "name": LIKED_SONGS_NAME,
+            "description": "Saved library tracks",
+            "public": False,
+            "collaborative": False,
+            "owner": {"id": ""},
+            "snapshot_id": "",
+        }
+
     playlist_id = extract_playlist_id(query)
     if playlist_id:
         return with_retry(sp.playlist, playlist_id)
@@ -103,11 +135,53 @@ def fetch_playlist_items(sp: Spotify, playlist_id: str) -> list[dict[str, Any]]:
     return items
 
 
+def fetch_liked_tracks(sp: Spotify) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    offset = 0
+    while True:
+        page = with_retry(sp.current_user_saved_tracks, limit=50, offset=offset)
+        raw_batch = page.get("items") or []
+        batch = [item for item in raw_batch if item]
+        items.extend(batch)
+        if not page.get("next"):
+            break
+        offset += len(raw_batch)
+        if not raw_batch:
+            break
+    return items
+
+
+def build_liked_backup(sp: Spotify) -> PlaylistBackup:
+    owner_id = ""
+    try:
+        me = with_retry(sp.current_user)
+        owner_id = (me.get("id") or "") if isinstance(me, dict) else ""
+    except Exception:
+        pass
+
+    raw_items = fetch_liked_tracks(sp)
+    tracks = [TrackItem.from_spotify_item(item, i) for i, item in enumerate(raw_items)]
+    playlist_info = PlaylistInfo(
+        id=LIKED_SONGS_ID,
+        name=LIKED_SONGS_NAME,
+        description="Saved library tracks",
+        public=False,
+        collaborative=False,
+        owner_id=owner_id,
+        snapshot_id="",
+    )
+    return PlaylistBackup(playlist=playlist_info, tracks=tracks)
+
+
 def build_backup(sp: Spotify, playlist_ref_or_dict: str | dict[str, Any]) -> PlaylistBackup:
+    if isinstance(playlist_ref_or_dict, str) and is_liked_songs_ref(playlist_ref_or_dict):
+        return build_liked_backup(sp)
     if isinstance(playlist_ref_or_dict, dict):
         playlist = playlist_ref_or_dict
     else:
         playlist = resolve_playlist(sp, playlist_ref_or_dict)
+    if playlist.get("id") == LIKED_SONGS_ID:
+        return build_liked_backup(sp)
     raw_items = fetch_playlist_items(sp, playlist["id"])
     tracks = [TrackItem.from_spotify_item(item, i) for i, item in enumerate(raw_items)]
     return PlaylistBackup(playlist=PlaylistInfo.from_spotify(playlist), tracks=tracks)
