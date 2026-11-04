@@ -196,6 +196,55 @@ python -m spotify_tools rm --backup <backup_id>
 
 ---
 
+### 9. Playlist Deduplication and Cleanup
+
+Find and remove duplicate tracks from playlists or your Liked Songs library:
+
+```bash
+# Find and preview duplicates without modifying the playlist (Dry Run)
+python -m spotify_tools dedupe --playlist <id|url|name> --dry-run
+
+# Deduplicate a playlist (prompts for confirmation and creates pre-cleanup backup)
+python -m spotify_tools dedupe --playlist <id|url|name>
+
+# Skip confirmation prompt
+python -m spotify_tools dedupe --playlist <id|url|name> -y
+
+# Skip creating a pre-cleanup backup
+python -m spotify_tools dedupe --playlist <id|url|name> --no-backup
+
+# Choose deduplication strategy:
+# - 'exact' (default): Identical Spotify track URI/ID (safest)
+# - 'name-artist': Identical track name and primary artist (different releases)
+# - 'fuzzy': Matches titles ignoring remaster/edit tags (e.g., "Song - 2011 Remaster")
+python -m spotify_tools dedupe --playlist <id|url|name> --strategy exact
+python -m spotify_tools dedupe --playlist <id|url|name> --strategy name-artist
+python -m spotify_tools dedupe --playlist <id|url|name> --strategy fuzzy
+
+# Choose which duplicate to keep:
+# - 'first' (default): Keep earliest occurrence (preserves original add date)
+# - 'last': Keep most recent occurrence
+python -m spotify_tools dedupe --playlist <id|url|name> --keep first
+python -m spotify_tools dedupe --playlist <id|url|name> --keep last
+
+# Deduplicate "Liked Songs" library
+python -m spotify_tools dedupe --liked --strategy fuzzy --dry-run
+python -m spotify_tools dedupe --liked --strategy fuzzy -y
+
+# Scan and deduplicate all playlists across your library
+python -m spotify_tools dedupe --all --dry-run
+python -m spotify_tools dedupe --all --owned-only -y
+
+# Aliases: 'deduplicate' and 'cleanup' work identically
+python -m spotify_tools deduplicate --playlist <id|url|name>
+python -m spotify_tools cleanup --playlist <id|url|name>
+```
+
+- **In-place Descending Removal**: Deletes duplicates in descending position order to preserve the original `added_at` timestamps, collaborator info, and playlist order for all kept tracks.
+- **Pre-Cleanup Backup Safeguard**: Automatically creates a backup snapshot before modifying the playlist so you can restore at any time using `python -m spotify_tools restore --backup <backup_id> --mode replace`.
+
+---
+
 ## Implementation Checklist
 
 ### Core Features
@@ -213,7 +262,7 @@ python -m spotify_tools rm --backup <backup_id>
 - [x] Delete saved backup(s) command (`delete` / `rm` / `remove`)
 - [x] Backup "Liked Songs" / saved library tracks (`backup-liked` / `backup --liked`)
 - [ ] Backup diff tool (compare snapshots to view added / removed tracks over time)
-- [ ] Playlist deduplication and cleanup tool (find and remove duplicate tracks)
+- [x] Playlist deduplication and cleanup tool (find and remove duplicate tracks)
 - [ ] Incremental synchronization (sync tracks without wiping the destination playlist)
 
 ### Storage & Export

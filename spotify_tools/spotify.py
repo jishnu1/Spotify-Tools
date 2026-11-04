@@ -230,3 +230,64 @@ def create_playlist_from_backup(
     )
     add_playlist_tracks(sp, created["id"], backup.restorable_uris())
     return created
+
+
+def remove_playlist_track_positions(
+    sp: Spotify,
+    playlist_id: str,
+    track_positions: list[tuple[str, int]],
+    snapshot_id: str | None = None,
+    all_tracks: list[TrackItem] | None = None,
+) -> str | None:
+    """Remove tracks from a Spotify playlist by position.
+
+    Spotify's modern Web API deprecated specific position removals on the
+    DELETE /playlists/{id}/tracks endpoint (returning 403 Forbidden). To
+    cleanly and reliably eliminate duplicates without deleting all instances of
+    a track, we reconstruct the retained track sequence and update the playlist
+    via PUT/POST /playlists/{id}/items.
+
+    Args:
+        sp: Authenticated Spotipy client.
+        playlist_id: ID or URL of the playlist.
+        track_positions: List of (uri, position) tuples to delete.
+        snapshot_id: Optional playlist snapshot ID.
+        all_tracks: Optional pre-fetched list of TrackItem objects for efficiency.
+
+    Returns:
+        The latest snapshot_id from Spotify after update, or None.
+    """
+    valid_items = [(uri, pos) for uri, pos in track_positions if uri]
+    if not valid_items:
+        return snapshot_id
+
+    plid = sp._get_id("playlist", playlist_id)
+    if all_tracks is None:
+        raw_items = fetch_playlist_items(sp, plid)
+        all_tracks = [TrackItem.from_spotify_item(item, i) for i, item in enumerate(raw_items)]
+
+    positions_to_remove = {pos for _, pos in valid_items}
+    retained_uris = [
+        t.uri for t in all_tracks
+        if t.position not in positions_to_remove and t.uri
+    ]
+    replace_playlist_tracks(sp, plid, retained_uris)
+    return None
+
+
+def remove_liked_tracks(sp: Spotify, track_uris_or_ids: list[str]) -> None:
+    """Remove tracks from the current user's 'Liked Songs' library.
+
+    Args:
+        sp: Authenticated Spotipy client.
+        track_uris_or_ids: List of track URIs or IDs to remove.
+    """
+    valid_tracks = [t for t in track_uris_or_ids if t]
+    if not valid_tracks:
+        return
+
+    # Spotify's me/tracks endpoint supports up to 50 tracks per DELETE call
+    for i in range(0, len(valid_tracks), 50):
+        chunk = valid_tracks[i : i + 50]
+        with_retry(sp.current_user_saved_tracks_delete, tracks=chunk)
+

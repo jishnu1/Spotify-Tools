@@ -5,15 +5,20 @@ import sys
 import time
 
 from spotify_tools.auth import get_spotify_client
-from spotify_tools.models import PlaylistBackup
+from spotify_tools.dedupe import find_duplicates, format_duplicate_report
+from spotify_tools.models import PlaylistBackup, TrackItem
 from spotify_tools.spotify import (
     LIKED_SONGS_ID,
     build_backup,
     build_liked_backup,
     create_playlist_from_backup,
     extract_playlist_id,
+    fetch_liked_tracks,
+    fetch_playlist_items,
     is_liked_songs_ref,
     paginate_playlists,
+    remove_liked_tracks,
+    remove_playlist_track_positions,
     replace_playlist_tracks,
     resolve_playlist,
 )
@@ -84,6 +89,78 @@ def main(argv: list[str] | None = None) -> int:
     del_group.add_argument("--all", action="store_true", help="Delete all saved backups")
     delete_p.add_argument("-y", "--yes", action="store_true", help="Skip confirmation prompt")
 
+    dedupe_p = sub.add_parser(
+        "dedupe",
+        aliases=["deduplicate", "cleanup"],
+        help="Find and remove duplicate tracks from a playlist",
+    )
+    dup_target = dedupe_p.add_mutually_exclusive_group(required=True)
+    dup_target.add_argument("--playlist", help="Playlist ID, URL, or exact name")
+    dup_target.add_argument(
+        "--liked",
+        "--liked-songs",
+        action="store_true",
+        dest="liked",
+        help="Deduplicate 'Liked Songs' library",
+    )
+    dup_target.add_argument(
+        "--all",
+        action="store_true",
+        help="Scan and deduplicate all playlists in your library",
+    )
+    dedupe_p.add_argument(
+        "--strategy",
+        choices=["exact", "name-artist", "fuzzy"],
+        default="exact",
+        help="Detection strategy: 'exact' (same Spotify ID/URI, default), 'name-artist' (same title & artist), or 'fuzzy' (normalized title ignoring remasters/edits)",
+    )
+    dedupe_p.add_argument(
+        "--keep",
+        choices=["first", "last"],
+        default="first",
+        help="Which duplicate to keep: 'first' (earliest added/position, default) or 'last' (most recent)",
+    )
+    dedupe_p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Find and display duplicates without making any changes",
+    )
+    dedupe_p.add_argument(
+        "--backup",
+        dest="backup",
+        action="store_true",
+        default=True,
+        help="Create a pre-cleanup backup snapshot before removing tracks (default: true)",
+    )
+    dedupe_p.add_argument(
+        "--no-backup",
+        dest="backup",
+        action="store_false",
+        help="Skip creating a pre-cleanup backup",
+    )
+    dedupe_p.add_argument(
+        "-y",
+        "--yes",
+        action="store_true",
+        help="Skip interactive confirmation prompt",
+    )
+    dedupe_p.add_argument(
+        "--owned-only",
+        action="store_true",
+        help="Only process playlists owned by you (when using --all)",
+    )
+    dedupe_p.add_argument(
+        "--skip-empty",
+        action="store_true",
+        help="Skip empty playlists (when using --all)",
+    )
+    dedupe_p.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="Show detailed output",
+    )
+
     args = parser.parse_args(argv)
     handlers = {
         "login": cmd_login,
@@ -98,6 +175,9 @@ def main(argv: list[str] | None = None) -> int:
         "delete": cmd_delete,
         "rm": cmd_delete,
         "remove": cmd_delete,
+        "dedupe": cmd_dedupe,
+        "deduplicate": cmd_dedupe,
+        "cleanup": cmd_dedupe,
     }
     return handlers[args.command](args)
 
@@ -477,3 +557,236 @@ def _confirm_replace(backup: PlaylistBackup, target: dict) -> bool:
     print(f"  backup: {backup.playlist.name} ({backup.playlist.id})")
     print(f"  target: {target.get('name')} ({target['id']})")
     return _confirm("Replace tracks on the target playlist anyway?")
+
+
+def cmd_dedupe(args: argparse.Namespace) -> int:
+    if getattr(args, "all", False):
+        return _dedupe_all(args)
+    if getattr(args, "liked", False) or is_liked_songs_ref(getattr(args, "playlist", None)):
+        return _dedupe_liked(args)
+    return _dedupe_playlist(args)
+
+
+def _dedupe_playlist(args: argparse.Namespace) -> int:
+    sp = get_spotify_client()
+    playlist = resolve_playlist(sp, args.playlist)
+    if playlist.get("id") == LIKED_SONGS_ID:
+        return _dedupe_liked(args)
+
+    name = playlist.get("name") or "Untitled"
+    plid = playlist["id"]
+    snapshot_id = playlist.get("snapshot_id")
+
+    print(f"Fetching playlist \"{name}\" ({plid})...")
+    raw_items = fetch_playlist_items(sp, plid)
+    tracks = [TrackItem.from_spotify_item(item, i) for i, item in enumerate(raw_items)]
+
+    strategy = getattr(args, "strategy", "exact")
+    keep = getattr(args, "keep", "first")
+    groups = find_duplicates(tracks, strategy=strategy, keep=keep)
+
+    if not groups:
+        print(f"No duplicate tracks found in \"{name}\" ({len(tracks)} tracks).")
+        return 0
+
+    total_dupes = sum(g.duplicate_count for g in groups)
+    print(format_duplicate_report(groups, len(tracks), verbose=getattr(args, "verbose", False)))
+
+    if getattr(args, "dry_run", False):
+        print(f"\nDry-run mode: no changes were made to \"{name}\".")
+        return 0
+
+    if not getattr(args, "yes", False):
+        prompt = f"Remove {total_dupes} duplicate track(s) from \"{name}\"?"
+        if not _confirm(prompt):
+            print("Cleanup cancelled.")
+            return 0
+
+    backup_id = None
+    if getattr(args, "backup", True):
+        store = get_store()
+        print(f"\nCreating pre-cleanup backup for \"{name}\"...")
+        backup = build_backup(sp, playlist)
+        meta = store.save(backup)
+        backup_id = meta.backup_id
+        print(f"Saved pre-cleanup backup {meta.backup_id}")
+        if meta.path:
+            print(f"File: {meta.path}")
+
+    print(f"\nRemoving {total_dupes} duplicate track(s) from \"{name}\"...")
+    positions_to_remove = [
+        (t.uri, t.position)
+        for g in groups
+        for t in g.duplicates
+        if t.uri
+    ]
+    remove_playlist_track_positions(
+        sp, plid, positions_to_remove, snapshot_id=snapshot_id, all_tracks=tracks
+    )
+    new_total = len(tracks) - total_dupes
+    print(f"Successfully removed {total_dupes} duplicate track(s). \"{name}\" now has {new_total} tracks.")
+
+    if backup_id:
+        print("\nTip: If you ever want to revert, restore your pre-cleanup backup using:")
+        print(f"  python -m spotify_tools restore --backup {backup_id} --mode replace")
+
+    return 0
+
+
+def _dedupe_liked(args: argparse.Namespace) -> int:
+    sp = get_spotify_client()
+    print("Fetching 'Liked Songs' library...")
+    raw_items = fetch_liked_tracks(sp)
+    tracks = [TrackItem.from_spotify_item(item, i) for i, item in enumerate(raw_items)]
+
+    strategy = getattr(args, "strategy", "exact")
+    keep = getattr(args, "keep", "first")
+    groups = find_duplicates(tracks, strategy=strategy, keep=keep)
+
+    if not groups:
+        print(f"No duplicate tracks found in 'Liked Songs' ({len(tracks)} tracks).")
+        return 0
+
+    total_dupes = sum(g.duplicate_count for g in groups)
+    print(format_duplicate_report(groups, len(tracks), verbose=getattr(args, "verbose", False)))
+
+    if getattr(args, "dry_run", False):
+        print("\nDry-run mode: no changes were made to 'Liked Songs'.")
+        return 0
+
+    if not getattr(args, "yes", False):
+        prompt = f"Remove {total_dupes} duplicate track(s) from 'Liked Songs'?"
+        if not _confirm(prompt):
+            print("Cleanup cancelled.")
+            return 0
+
+    backup_id = None
+    if getattr(args, "backup", True):
+        store = get_store()
+        print("\nCreating pre-cleanup backup for 'Liked Songs'...")
+        backup = build_liked_backup(sp)
+        meta = store.save(backup)
+        backup_id = meta.backup_id
+        print(f"Saved pre-cleanup backup {meta.backup_id}")
+        if meta.path:
+            print(f"File: {meta.path}")
+
+    print(f"\nRemoving {total_dupes} duplicate track(s) from 'Liked Songs'...")
+    uris_to_remove = [
+        t.uri
+        for g in groups
+        for t in g.duplicates
+        if t.uri
+    ]
+    remove_liked_tracks(sp, uris_to_remove)
+    new_total = len(tracks) - total_dupes
+    print(f"Successfully removed {total_dupes} duplicate track(s). 'Liked Songs' now has {new_total} tracks.")
+
+    if backup_id:
+        print("\nTip: If you ever want to revert, restore your pre-cleanup backup using:")
+        print(f"  python -m spotify_tools restore --backup {backup_id} --mode replace")
+
+    return 0
+
+
+def _dedupe_all(args: argparse.Namespace) -> int:
+    sp = get_spotify_client()
+    print("Fetching playlists from your library...")
+    playlists = paginate_playlists(sp)
+    if not playlists:
+        print("No playlists found.")
+        return 0
+
+    owned_only = getattr(args, "owned_only", False)
+    if owned_only:
+        me = sp.current_user()
+        my_id = me.get("id")
+        playlists = [p for p in playlists if (p.get("owner") or {}).get("id") == my_id]
+
+    skip_empty = getattr(args, "skip_empty", False)
+    if skip_empty:
+        playlists = [
+            p for p in playlists
+            if (p.get("tracks") or p.get("items") or {}).get("total", 0) > 0
+        ]
+
+    if not playlists:
+        print("No matching playlists found.")
+        return 0
+
+    total_playlists = len(playlists)
+    strategy = getattr(args, "strategy", "exact")
+    keep = getattr(args, "keep", "first")
+    dry_run = getattr(args, "dry_run", False)
+    auto_yes = getattr(args, "yes", False)
+    backup_enabled = getattr(args, "backup", True)
+
+    print(
+        f"Scanning {total_playlists} playlist{'s' if total_playlists != 1 else ''} "
+        f"for duplicates (strategy: {strategy})...\n"
+    )
+
+    playlists_with_duplicates = 0
+    total_duplicates_found = 0
+    total_duplicates_removed = 0
+
+    store = get_store() if backup_enabled else None
+
+    for idx, pl in enumerate(playlists, 1):
+        name = pl.get("name") or "Untitled"
+        plid = pl.get("id", "unknown")
+        raw_items = fetch_playlist_items(sp, plid)
+        tracks = [TrackItem.from_spotify_item(item, i) for i, item in enumerate(raw_items)]
+        groups = find_duplicates(tracks, strategy=strategy, keep=keep)
+
+        if not groups:
+            continue
+
+        playlists_with_duplicates += 1
+        dupe_count = sum(g.duplicate_count for g in groups)
+        total_duplicates_found += dupe_count
+
+        print("=" * 60)
+        print(f"Playlist [{idx}/{total_playlists}]: \"{name}\" ({plid})")
+        print(format_duplicate_report(groups, len(tracks), verbose=getattr(args, "verbose", False)))
+
+        if dry_run:
+            continue
+
+        if not auto_yes:
+            prompt = f"Remove {dupe_count} duplicate track(s) from \"{name}\"?"
+            if not _confirm(prompt):
+                print(f"Skipped \"{name}\".\n")
+                continue
+
+        if backup_enabled and store:
+            backup = build_backup(sp, pl)
+            meta = store.save(backup)
+            print(f"Saved pre-cleanup backup: {meta.backup_id}")
+
+        positions_to_remove = [
+            (t.uri, t.position)
+            for g in groups
+            for t in g.duplicates
+            if t.uri
+        ]
+        remove_playlist_track_positions(
+            sp, plid, positions_to_remove, snapshot_id=pl.get("snapshot_id"), all_tracks=tracks
+        )
+        total_duplicates_removed += dupe_count
+        print(f"Removed {dupe_count} duplicate track(s) from \"{name}\".\n")
+
+    print("=" * 60)
+    if dry_run:
+        print(
+            f"Dry run summary: Found {total_duplicates_found} duplicate track(s) across "
+            f"{playlists_with_duplicates} of {total_playlists} playlist(s)."
+        )
+    else:
+        print(
+            f"Cleanup complete: Removed {total_duplicates_removed} duplicate track(s) across "
+            f"{playlists_with_duplicates} playlist(s)."
+        )
+
+    return 0
+
