@@ -23,6 +23,11 @@ from spotify_tools.spotify import (
     resolve_playlist,
 )
 from spotify_tools.storage import get_store
+from spotify_tools.sync import (
+    check_playlist_liked_status,
+    format_sync_report,
+    sync_unliked_tracks,
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -161,6 +166,43 @@ def main(argv: list[str] | None = None) -> int:
         help="Show detailed output",
     )
 
+    sync_liked_p = sub.add_parser(
+        "sync-liked",
+        aliases=["like-playlist", "save-to-liked", "like"],
+        help="Ensure tracks in playlist(s) are saved in Liked Songs",
+    )
+    sync_target = sync_liked_p.add_mutually_exclusive_group()
+    sync_target.add_argument("--playlist", help="Playlist ID, URL, or exact name")
+    sync_target.add_argument("--all", action="store_true", help="Process all playlists in your library")
+    sync_liked_p.add_argument("playlist_pos", nargs="?", default=None, help=argparse.SUPPRESS)
+
+    sync_liked_vis = sync_liked_p.add_mutually_exclusive_group()
+    sync_liked_vis.add_argument("--public-only", "--public", action="store_true", dest="public_only", help="Only process public playlists")
+    sync_liked_vis.add_argument("--private-only", "--private", action="store_true", dest="private_only", help="Only process private playlists")
+
+    sync_liked_p.add_argument("--owned-only", action="store_true", help="Only process playlists owned by you")
+    sync_liked_p.add_argument("--skip-empty", action="store_true", help="Skip empty playlists")
+    sync_liked_p.add_argument("--delay", type=float, default=0.0, help="Delay in seconds between playlists (when using --all)")
+    sync_liked_p.add_argument("--dry-run", action="store_true", help="Preview tracks that would be added without making changes")
+    sync_liked_p.add_argument("-y", "--yes", action="store_true", help="Skip confirmation prompt")
+    sync_liked_p.add_argument("-v", "--verbose", action="store_true", help="Show detailed track listings")
+
+    sync_liked_all_p = sub.add_parser(
+        "sync-liked-all",
+        aliases=["like-all", "save-all-to-liked"],
+        help="Ensure tracks across all playlists are saved in Liked Songs",
+    )
+    sync_all_vis = sync_liked_all_p.add_mutually_exclusive_group()
+    sync_all_vis.add_argument("--public-only", "--public", action="store_true", dest="public_only", help="Only process public playlists")
+    sync_all_vis.add_argument("--private-only", "--private", action="store_true", dest="private_only", help="Only process private playlists")
+
+    sync_liked_all_p.add_argument("--owned-only", action="store_true", help="Only process playlists owned by you")
+    sync_liked_all_p.add_argument("--skip-empty", action="store_true", help="Skip empty playlists")
+    sync_liked_all_p.add_argument("--delay", type=float, default=0.0, help="Delay in seconds between playlists")
+    sync_liked_all_p.add_argument("--dry-run", action="store_true", help="Preview tracks that would be added without making changes")
+    sync_liked_all_p.add_argument("-y", "--yes", action="store_true", help="Skip confirmation prompt")
+    sync_liked_all_p.add_argument("-v", "--verbose", action="store_true", help="Show detailed track listings")
+
     args = parser.parse_args(argv)
     handlers = {
         "login": cmd_login,
@@ -178,6 +220,13 @@ def main(argv: list[str] | None = None) -> int:
         "dedupe": cmd_dedupe,
         "deduplicate": cmd_dedupe,
         "cleanup": cmd_dedupe,
+        "sync-liked": cmd_sync_liked,
+        "like-playlist": cmd_sync_liked,
+        "save-to-liked": cmd_sync_liked,
+        "like": cmd_sync_liked,
+        "sync-liked-all": cmd_sync_liked_all,
+        "like-all": cmd_sync_liked_all,
+        "save-all-to-liked": cmd_sync_liked_all,
     }
     return handlers[args.command](args)
 
@@ -789,4 +838,194 @@ def _dedupe_all(args: argparse.Namespace) -> int:
         )
 
     return 0
+
+
+def cmd_sync_liked(args: argparse.Namespace) -> int:
+    is_all = getattr(args, "all", False)
+    playlist_ref = getattr(args, "playlist", None) or getattr(args, "playlist_pos", None)
+
+    if is_all and getattr(args, "playlist_pos", None):
+        print("Error: Cannot specify both a playlist and --all.", file=sys.stderr)
+        return 1
+
+    if is_all:
+        return cmd_sync_liked_all(args)
+
+    if not playlist_ref:
+        print(
+            "Error: Specify a playlist with --playlist <id|url|name> or use --all to process all playlists.",
+            file=sys.stderr,
+        )
+        return 1
+
+    return _sync_liked_playlist(args, playlist_ref)
+
+
+def _sync_liked_playlist(args: argparse.Namespace, playlist_ref: str) -> int:
+    sp = get_spotify_client()
+    public_only = getattr(args, "public_only", False)
+    private_only = getattr(args, "private_only", False)
+
+    playlist = resolve_playlist(sp, playlist_ref)
+    name = playlist.get("name") or "Untitled"
+    plid = playlist.get("id", "unknown")
+    is_public = bool(playlist.get("public"))
+    vis_str = "public" if is_public else "private"
+
+    if public_only and not is_public:
+        print(f"Playlist \"{name}\" ({plid}) is private, but --public-only was specified. Skipping.")
+        return 0
+    if private_only and is_public:
+        print(f"Playlist \"{name}\" ({plid}) is public, but --private-only was specified. Skipping.")
+        return 0
+
+    print(f"Checking playlist \"{name}\" ({plid}) [{vis_str}]...")
+    result = check_playlist_liked_status(sp, playlist)
+
+    skipped_info = f", {result.skipped_count} local/unavailable skipped" if result.skipped_count else ""
+    print(f"Playlist has {result.total_items} tracks ({result.unique_tracks_count} unique{skipped_info}).")
+    print(f"  - Already saved in Liked Songs: {result.already_liked_count}")
+    print(f"  - To add to Liked Songs:        {result.unliked_count}\n")
+
+    if result.unliked_count == 0:
+        print(f"All tracks in \"{name}\" are already saved in Liked Songs.")
+        return 0
+
+    print(format_sync_report(
+        result.unliked_tracks,
+        total_items=result.total_items,
+        already_liked_count=result.already_liked_count,
+        playlist_name=name,
+        verbose=getattr(args, "verbose", False),
+    ))
+
+    if getattr(args, "dry_run", False):
+        print(f"\nDry-run mode: {result.unliked_count} track(s) would be added to Liked Songs. No changes made.")
+        return 0
+
+    if not getattr(args, "yes", False):
+        prompt = f"\nAdd {result.unliked_count} track(s) from \"{name}\" to Liked Songs?"
+        if not _confirm(prompt):
+            print("Cancelled. No tracks were added to Liked Songs.")
+            return 0
+
+    print(f"\nAdding {result.unliked_count} track(s) to Liked Songs...")
+    added = sync_unliked_tracks(sp, result.unliked_tracks)
+    print(f"Successfully added {added} track(s) to Liked Songs.")
+    return 0
+
+
+def cmd_sync_liked_all(args: argparse.Namespace) -> int:
+    sp = get_spotify_client()
+    print("Fetching playlists from your library...")
+    playlists = paginate_playlists(sp)
+    if not playlists:
+        print("No playlists found.")
+        return 0
+
+    owned_only = getattr(args, "owned_only", False)
+    if owned_only:
+        me = sp.current_user()
+        my_id = me.get("id")
+        playlists = [p for p in playlists if (p.get("owner") or {}).get("id") == my_id]
+        if not playlists:
+            print(f"No playlists found owned by {my_id}.")
+            return 0
+
+    public_only = getattr(args, "public_only", False)
+    private_only = getattr(args, "private_only", False)
+    if public_only:
+        playlists = [p for p in playlists if bool(p.get("public"))]
+        if not playlists:
+            print("No public playlists found.")
+            return 0
+    elif private_only:
+        playlists = [p for p in playlists if not bool(p.get("public"))]
+        if not playlists:
+            print("No private playlists found.")
+            return 0
+
+    skip_empty = getattr(args, "skip_empty", False)
+    if skip_empty:
+        playlists = [
+            p for p in playlists
+            if (p.get("tracks") or p.get("items") or {}).get("total", 0) > 0
+        ]
+        if not playlists:
+            print("No non-empty playlists found.")
+            return 0
+
+    total = len(playlists)
+    filters = []
+    if owned_only:
+        filters.append("owned only")
+    if public_only:
+        filters.append("public only")
+    elif private_only:
+        filters.append("private only")
+    filter_str = f" ({', '.join(filters)})" if filters else ""
+    print(f"Found {total} playlist{'s' if total != 1 else ''}{filter_str} to process.\n")
+
+    dry_run = getattr(args, "dry_run", False)
+    auto_yes = getattr(args, "yes", False)
+    delay = getattr(args, "delay", 0.0) or 0.0
+    verbose = getattr(args, "verbose", False)
+
+    known_liked: set[str] = set()
+    total_added = 0
+    playlists_with_unliked = 0
+    fail_count = 0
+    failed_playlists: list[tuple[str, str]] = []
+
+    for idx, playlist in enumerate(playlists, 1):
+        name = playlist.get("name") or "Untitled"
+        plid = playlist.get("id", "unknown")
+        visibility = "public" if playlist.get("public") else "private"
+        print(f"[{idx}/{total}] Checking \"{name}\" ({plid}) [{visibility}]...", end=" ", flush=True)
+
+        try:
+            result = check_playlist_liked_status(sp, playlist, known_liked=known_liked)
+            if result.unliked_count == 0:
+                print(f"all tracks already in Liked Songs ({result.already_liked_count} tracks)")
+            else:
+                playlists_with_unliked += 1
+                print(f"found {result.unliked_count} track(s) to add (already saved: {result.already_liked_count})")
+                for t_idx, t in enumerate(result.unliked_tracks, 1):
+                    artists = ", ".join(t.artists) if t.artists else "Unknown Artist"
+                    album_str = f" | Album: {t.album}" if t.album else ""
+                    print(f"    [{t_idx}] \"{t.name}\" by {artists}{album_str}")
+
+                if dry_run:
+                    total_added += result.unliked_count
+                else:
+                    should_add = True
+                    if not auto_yes:
+                        prompt = f"  Add {result.unliked_count} track(s) from \"{name}\" to Liked Songs?"
+                        if not _confirm(prompt):
+                            print(f"  Skipped \"{name}\".")
+                            should_add = False
+
+                    if should_add:
+                        added = sync_unliked_tracks(sp, result.unliked_tracks, known_liked=known_liked)
+                        total_added += added
+                        print(f"  Added {added} track(s) to Liked Songs.")
+        except Exception as exc:
+            print(f"FAILED: {exc}")
+            fail_count += 1
+            failed_playlists.append((name, str(exc)))
+
+        if delay > 0 and idx < total:
+            time.sleep(delay)
+
+    print("\n" + "=" * 50)
+    action_verb = "Would add" if dry_run else "Added"
+    dry_tag = " (dry run)" if dry_run else ""
+    print(f"Sync complete{dry_tag}: {action_verb} {total_added} track(s) across {playlists_with_unliked} playlist(s).")
+    if fail_count > 0:
+        print(f"{fail_count} playlist(s) encountered errors:")
+        for name, err in failed_playlists:
+            print(f"  - {name}: {err}")
+        return 1
+    return 0
+
 

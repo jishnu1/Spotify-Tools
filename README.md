@@ -245,6 +245,56 @@ python -m spotify_tools cleanup --playlist <id|url|name>
 
 ---
 
+### 10. Sync Playlist Tracks to "Liked Songs"
+
+Go through a playlist and ensure all of its songs are saved in your Spotify "Liked Songs" library, adding any missing tracks:
+
+```bash
+# Check and add missing tracks from a playlist to Liked Songs
+python -m spotify_tools sync-liked --playlist <id|url|name>
+
+# Preview tracks that would be added without making any changes (Dry Run)
+python -m spotify_tools sync-liked --playlist <id|url|name> --dry-run
+
+# Show verbose track listing of missing songs
+python -m spotify_tools sync-liked --playlist <id|url|name> -v
+
+# Skip interactive confirmation prompt
+python -m spotify_tools sync-liked --playlist <id|url|name> -y
+
+# Sync all playlists in your library at once
+python -m spotify_tools sync-liked --all
+# (or using dedicated command: python -m spotify_tools sync-liked-all)
+
+# Sync only public playlists
+python -m spotify_tools sync-liked --all --public
+python -m spotify_tools sync-liked-all --public-only
+
+# Sync only private playlists
+python -m spotify_tools sync-liked --all --private
+python -m spotify_tools sync-liked-all --private-only
+
+# Sync only playlists owned by you
+python -m spotify_tools sync-liked --all --owned-only
+
+# Skip empty playlists
+python -m spotify_tools sync-liked --all --skip-empty
+
+# Optional delay (in seconds) between playlists to throttle API requests
+python -m spotify_tools sync-liked --all --delay 1.0
+
+# Aliases: 'like-playlist', 'save-to-liked', 'like', 'like-all', and 'save-all-to-liked' work identically
+python -m spotify_tools like-playlist --playlist <id|url|name>
+python -m spotify_tools like <id|url|name>
+python -m spotify_tools like-all --public -y
+```
+
+- **Smart Caching & Batching**: Checks track status in batches of 50 via Spotify's `me/tracks/contains` endpoint, minimizing API round trips. Tracks are cached across playlists in bulk operations to avoid redundant queries.
+- **Deduplication & Local Track Safeguards**: Automatically deduplicates tracks within playlists and skips local/unavailable tracks and podcast episodes that cannot be saved to Liked Songs.
+- **Dry-run & Confirmation**: Previews unliked tracks and prompts for confirmation before adding unless `--dry-run` or `-y` is provided.
+
+---
+
 ## Implementation Checklist
 
 ### Core Features
@@ -263,6 +313,7 @@ python -m spotify_tools cleanup --playlist <id|url|name>
 - [x] Backup "Liked Songs" / saved library tracks (`backup-liked` / `backup --liked`)
 - [ ] Backup diff tool (compare snapshots to view added / removed tracks over time)
 - [x] Playlist deduplication and cleanup tool (find and remove duplicate tracks)
+- [x] Sync playlist tracks to Liked Songs library (`sync-liked` / `like-playlist` / `like-all`)
 - [ ] Incremental synchronization (sync tracks without wiping the destination playlist)
 
 ### Storage & Export
