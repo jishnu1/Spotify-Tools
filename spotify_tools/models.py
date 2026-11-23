@@ -44,9 +44,15 @@ class TrackItem:
     album: str
     added_at: str | None
     is_local: bool
+    is_playable: bool = True
 
     @classmethod
-    def from_spotify_item(cls, item: dict[str, Any], position: int) -> TrackItem:
+    def from_spotify_item(
+        cls,
+        item: dict[str, Any],
+        position: int,
+        user_market: str | None = None,
+    ) -> TrackItem:
         track = item.get("item") or item.get("track") or {}
         album = track.get("album") or {}
         artists = [a.get("name") or "" for a in (track.get("artists") or [])]
@@ -55,6 +61,22 @@ class TrackItem:
         if is_local or not uri or uri.startswith("spotify:local:"):
             uri = None
             is_local = True
+
+        is_playable = True
+        if is_local:
+            is_playable = True
+        elif track.get("is_playable") is False:
+            is_playable = False
+        elif track.get("restrictions"):
+            is_playable = False
+        elif "available_markets" in track:
+            markets = track.get("available_markets")
+            if isinstance(markets, list):
+                if len(markets) == 0:
+                    is_playable = False
+                elif user_market and user_market.upper() not in [m.upper() for m in markets]:
+                    is_playable = False
+
         return cls(
             position=position,
             uri=uri,
@@ -64,6 +86,7 @@ class TrackItem:
             album=album.get("name") or "",
             added_at=item.get("added_at"),
             is_local=is_local,
+            is_playable=is_playable,
         )
 
 

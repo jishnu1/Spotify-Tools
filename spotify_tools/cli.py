@@ -28,6 +28,15 @@ from spotify_tools.sync import (
     format_sync_report,
     sync_unliked_tracks,
 )
+from spotify_tools.unavailable import (
+    DEFAULT_UNAVAILABLE_PLAYLIST_NAME,
+    format_unavailable_report,
+    get_or_create_unavailable_playlist,
+    get_target_playlist_uris,
+    move_unavailable_tracks,
+    scan_liked_for_unavailable,
+    scan_playlist_for_unavailable,
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -203,6 +212,100 @@ def main(argv: list[str] | None = None) -> int:
     sync_liked_all_p.add_argument("-y", "--yes", action="store_true", help="Skip confirmation prompt")
     sync_liked_all_p.add_argument("-v", "--verbose", action="store_true", help="Show detailed track listings")
 
+    unavail_p = sub.add_parser(
+        "unavailable",
+        aliases=["move-unavailable", "clean-unavailable", "graveyard"],
+        help="Scan playlists or library for unavailable songs, move them to '🪦 Unavailable', and remove from source",
+    )
+    unavail_target = unavail_p.add_mutually_exclusive_group()
+    unavail_target.add_argument("--playlist", help="Playlist ID, URL, or exact name")
+    unavail_target.add_argument(
+        "--liked",
+        "--liked-songs",
+        "--library",
+        action="store_true",
+        dest="liked",
+        help="Scan your 'Liked Songs' library",
+    )
+    unavail_target.add_argument(
+        "--all",
+        action="store_true",
+        help="Scan all playlists in your library",
+    )
+    unavail_p.add_argument("playlist_pos", nargs="?", default=None, help=argparse.SUPPRESS)
+    unavail_p.add_argument(
+        "--target-playlist",
+        "--dest",
+        default=DEFAULT_UNAVAILABLE_PLAYLIST_NAME,
+        help=f"Target playlist for unavailable songs (default: '{DEFAULT_UNAVAILABLE_PLAYLIST_NAME}')",
+    )
+    unavail_p.add_argument(
+        "--include-liked",
+        action="store_true",
+        help="Also scan 'Liked Songs' library (when using --all)",
+    )
+    unavail_p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview unavailable tracks that would be moved without making changes",
+    )
+    unavail_p.add_argument(
+        "--backup",
+        dest="backup",
+        action="store_true",
+        default=True,
+        help="Create a pre-cleanup backup before removing tracks (default: true)",
+    )
+    unavail_p.add_argument(
+        "--no-backup",
+        dest="backup",
+        action="store_false",
+        help="Skip creating a pre-cleanup backup",
+    )
+    unavail_p.add_argument(
+        "-y",
+        "--yes",
+        action="store_true",
+        help="Skip confirmation prompt",
+    )
+    unavail_p.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="Show detailed track listings",
+    )
+    unavail_p.add_argument(
+        "--owned-only",
+        action="store_true",
+        help="Only scan playlists owned by you (when using --all)",
+    )
+    unavail_p.add_argument(
+        "--skip-empty",
+        action="store_true",
+        help="Skip empty playlists (when using --all)",
+    )
+    unavail_vis = unavail_p.add_mutually_exclusive_group()
+    unavail_vis.add_argument(
+        "--public-only",
+        "--public",
+        action="store_true",
+        dest="public_only",
+        help="Only scan public playlists (when using --all)",
+    )
+    unavail_vis.add_argument(
+        "--private-only",
+        "--private",
+        action="store_true",
+        dest="private_only",
+        help="Only scan private playlists (when using --all)",
+    )
+    unavail_p.add_argument(
+        "--delay",
+        type=float,
+        default=0.0,
+        help="Delay in seconds between playlists (when using --all)",
+    )
+
     args = parser.parse_args(argv)
     handlers = {
         "login": cmd_login,
@@ -227,6 +330,10 @@ def main(argv: list[str] | None = None) -> int:
         "sync-liked-all": cmd_sync_liked_all,
         "like-all": cmd_sync_liked_all,
         "save-all-to-liked": cmd_sync_liked_all,
+        "unavailable": cmd_unavailable,
+        "move-unavailable": cmd_unavailable,
+        "clean-unavailable": cmd_unavailable,
+        "graveyard": cmd_unavailable,
     }
     return handlers[args.command](args)
 
@@ -1023,6 +1130,327 @@ def cmd_sync_liked_all(args: argparse.Namespace) -> int:
     print(f"Sync complete{dry_tag}: {action_verb} {total_added} track(s) across {playlists_with_unliked} playlist(s).")
     if fail_count > 0:
         print(f"{fail_count} playlist(s) encountered errors:")
+        for name, err in failed_playlists:
+            print(f"  - {name}: {err}")
+        return 1
+    return 0
+
+
+def cmd_unavailable(args: argparse.Namespace) -> int:
+    is_all = getattr(args, "all", False)
+    is_liked = getattr(args, "liked", False)
+    playlist_ref = getattr(args, "playlist", None) or getattr(args, "playlist_pos", None)
+
+    if is_all:
+        if playlist_ref or is_liked:
+            print("Error: Cannot specify both --all and a specific playlist/library.", file=sys.stderr)
+            return 1
+        return _unavailable_all(args)
+
+    if is_liked:
+        if playlist_ref:
+            print("Error: Cannot specify both --liked and --playlist.", file=sys.stderr)
+            return 1
+        return _unavailable_liked(args)
+
+    if not playlist_ref:
+        print(
+            "Error: Specify a playlist with --playlist <id|url|name>, use --liked for library, or use --all.",
+            file=sys.stderr,
+        )
+        return 1
+
+    return _unavailable_playlist(args, playlist_ref)
+
+
+def _unavailable_playlist(args: argparse.Namespace, playlist_ref: str) -> int:
+    sp = get_spotify_client()
+    target_ref = getattr(args, "target_playlist", DEFAULT_UNAVAILABLE_PLAYLIST_NAME)
+    target_pl = get_or_create_unavailable_playlist(sp, target_ref)
+    target_pl_id = target_pl["id"]
+    target_pl_name = target_pl.get("name") or target_ref
+
+    source_pl = resolve_playlist(sp, playlist_ref)
+    source_id = source_pl.get("id", "unknown")
+    source_name = source_pl.get("name") or "Untitled"
+
+    if source_id == target_pl_id:
+        print(f"Playlist \"{source_name}\" ({source_id}) is the target unavailable playlist. Skipping.")
+        return 0
+
+    public_only = getattr(args, "public_only", False)
+    private_only = getattr(args, "private_only", False)
+    is_public = bool(source_pl.get("public"))
+    if public_only and not is_public:
+        print(f"Playlist \"{source_name}\" ({source_id}) is private, but --public-only was specified. Skipping.")
+        return 0
+    if private_only and is_public:
+        print(f"Playlist \"{source_name}\" ({source_id}) is public, but --private-only was specified. Skipping.")
+        return 0
+
+    print(f"Scanning playlist \"{source_name}\" ({source_id}) for unavailable tracks...")
+    result = scan_playlist_for_unavailable(sp, source_pl)
+
+    if result.unavailable_count == 0:
+        print(f"All {result.total_items} track(s) in \"{source_name}\" are playable / available.")
+        return 0
+
+    print(format_unavailable_report(
+        result.unavailable_tracks,
+        result.total_items,
+        source_name,
+        target_pl_name,
+        verbose=getattr(args, "verbose", False),
+    ))
+
+    if getattr(args, "dry_run", False):
+        print(
+            f"\nDry-run mode: {result.unavailable_count} track(s) would be moved to \"{target_pl_name}\" "
+            f"and removed from \"{source_name}\". No changes made."
+        )
+        return 0
+
+    if not getattr(args, "yes", False):
+        prompt = f"\nMove {result.unavailable_count} unavailable track(s) from \"{source_name}\" to \"{target_pl_name}\"?"
+        if not _confirm(prompt):
+            print("Cancelled. No changes made.")
+            return 0
+
+    if getattr(args, "backup", True):
+        store = get_store()
+        if store:
+            backup = build_backup(sp, source_pl)
+            meta = store.save(backup)
+            print(f"Saved pre-cleanup backup: {meta.backup_id}")
+
+    existing_target_uris = get_target_playlist_uris(sp, target_pl_id)
+    print(f"Moving {result.unavailable_count} track(s) to \"{target_pl_name}\"...")
+    added, removed = move_unavailable_tracks(
+        sp, result, target_pl_id, existing_target_uris=existing_target_uris
+    )
+    print(f"Successfully moved {removed} track(s) to \"{target_pl_name}\" and removed from \"{source_name}\".")
+    return 0
+
+
+def _unavailable_liked(args: argparse.Namespace) -> int:
+    sp = get_spotify_client()
+    target_ref = getattr(args, "target_playlist", DEFAULT_UNAVAILABLE_PLAYLIST_NAME)
+    target_pl = get_or_create_unavailable_playlist(sp, target_ref)
+    target_pl_id = target_pl["id"]
+    target_pl_name = target_pl.get("name") or target_ref
+
+    print("Scanning Liked Songs library for unavailable tracks...")
+    result = scan_liked_for_unavailable(sp)
+
+    if result.unavailable_count == 0:
+        print(f"All {result.total_items} track(s) in Liked Songs are playable / available.")
+        return 0
+
+    print(format_unavailable_report(
+        result.unavailable_tracks,
+        result.total_items,
+        "Liked Songs",
+        target_pl_name,
+        verbose=getattr(args, "verbose", False),
+    ))
+
+    if getattr(args, "dry_run", False):
+        print(
+            f"\nDry-run mode: {result.unavailable_count} track(s) would be moved to \"{target_pl_name}\" "
+            f"and removed from Liked Songs. No changes made."
+        )
+        return 0
+
+    if not getattr(args, "yes", False):
+        prompt = f"\nMove {result.unavailable_count} unavailable track(s) from Liked Songs to \"{target_pl_name}\"?"
+        if not _confirm(prompt):
+            print("Cancelled. No changes made.")
+            return 0
+
+    if getattr(args, "backup", True):
+        store = get_store()
+        if store:
+            backup = build_liked_backup(sp)
+            meta = store.save(backup)
+            print(f"Saved pre-cleanup backup: {meta.backup_id}")
+
+    existing_target_uris = get_target_playlist_uris(sp, target_pl_id)
+    print(f"Moving {result.unavailable_count} track(s) to \"{target_pl_name}\"...")
+    added, removed = move_unavailable_tracks(
+        sp, result, target_pl_id, existing_target_uris=existing_target_uris
+    )
+    print(f"Successfully moved {removed} track(s) to \"{target_pl_name}\" and removed from Liked Songs.")
+    return 0
+
+
+def _unavailable_all(args: argparse.Namespace) -> int:
+    sp = get_spotify_client()
+    target_ref = getattr(args, "target_playlist", DEFAULT_UNAVAILABLE_PLAYLIST_NAME)
+    target_pl = get_or_create_unavailable_playlist(sp, target_ref)
+    target_pl_id = target_pl["id"]
+    target_pl_name = target_pl.get("name") or target_ref
+
+    print("Fetching playlists from your library...")
+    playlists = paginate_playlists(sp)
+    if not playlists:
+        print("No playlists found.")
+        return 0
+
+    owned_only = getattr(args, "owned_only", False)
+    if owned_only:
+        me = sp.current_user()
+        my_id = me.get("id")
+        playlists = [p for p in playlists if (p.get("owner") or {}).get("id") == my_id]
+        if not playlists:
+            print(f"No playlists found owned by {my_id}.")
+            return 0
+
+    public_only = getattr(args, "public_only", False)
+    private_only = getattr(args, "private_only", False)
+    if public_only:
+        playlists = [p for p in playlists if bool(p.get("public"))]
+        if not playlists:
+            print("No public playlists found.")
+            return 0
+    elif private_only:
+        playlists = [p for p in playlists if not bool(p.get("public"))]
+        if not playlists:
+            print("No private playlists found.")
+            return 0
+
+    skip_empty = getattr(args, "skip_empty", False)
+    if skip_empty:
+        playlists = [
+            p for p in playlists
+            if (p.get("tracks") or {}).get("total", 0) > 0
+            or (p.get("items") or {}).get("total", 0) > 0
+        ]
+        if not playlists:
+            print("No non-empty playlists found.")
+            return 0
+
+    # Ensure target playlist is not scanned
+    playlists = [p for p in playlists if p.get("id") != target_pl_id]
+
+    include_liked = getattr(args, "include_liked", False)
+    total_playlists = len(playlists) + (1 if include_liked else 0)
+    dry_run = getattr(args, "dry_run", False)
+    auto_yes = getattr(args, "yes", False)
+    backup_enabled = getattr(args, "backup", True)
+    verbose = getattr(args, "verbose", False)
+    delay = getattr(args, "delay", 0.0)
+
+    store = get_store() if backup_enabled and not dry_run else None
+    existing_target_uris = get_target_playlist_uris(sp, target_pl_id)
+
+    total_moved = 0
+    playlists_with_unavailable = 0
+    failed_playlists: list[tuple[str, str]] = []
+
+    print(f"Scanning {total_playlists} target(s) for unavailable songs...")
+    print(f"Destination: \"{target_pl_name}\" ({target_pl_id})\n")
+
+    for idx, pl in enumerate(playlists, 1):
+        name = pl.get("name") or "Untitled"
+        plid = pl.get("id", "unknown")
+        print(f"[{idx}/{total_playlists}] Checking \"{name}\" ({plid})...")
+
+        try:
+            result = scan_playlist_for_unavailable(sp, pl)
+            if result.unavailable_count == 0:
+                print(f"  All {result.total_items} track(s) are playable.")
+            else:
+                playlists_with_unavailable += 1
+                print(f"  Found {result.unavailable_count} unavailable track(s) (out of {result.total_items} total).")
+                if verbose or dry_run:
+                    print(format_unavailable_report(
+                        result.unavailable_tracks,
+                        result.total_items,
+                        name,
+                        target_pl_name,
+                        verbose=verbose,
+                    ))
+
+                if dry_run:
+                    total_moved += result.unavailable_count
+                else:
+                    should_move = True
+                    if not auto_yes:
+                        prompt = f"  Move {result.unavailable_count} unavailable track(s) from \"{name}\" to \"{target_pl_name}\"?"
+                        if not _confirm(prompt):
+                            print(f"  Skipped \"{name}\".")
+                            should_move = False
+
+                    if should_move:
+                        if store:
+                            backup = build_backup(sp, pl)
+                            meta = store.save(backup)
+                            print(f"  Saved pre-cleanup backup: {meta.backup_id}")
+
+                        added, removed = move_unavailable_tracks(
+                            sp, result, target_pl_id, existing_target_uris=existing_target_uris
+                        )
+                        total_moved += removed
+                        print(f"  Moved {removed} track(s) to \"{target_pl_name}\".")
+        except Exception as exc:
+            print(f"  FAILED: {exc}")
+            failed_playlists.append((name, str(exc)))
+
+        if delay > 0 and idx < total_playlists:
+            time.sleep(delay)
+
+    if include_liked:
+        print(f"\n[{total_playlists}/{total_playlists}] Checking Liked Songs library...")
+        try:
+            result = scan_liked_for_unavailable(sp)
+            if result.unavailable_count == 0:
+                print(f"  All {result.total_items} track(s) in Liked Songs are playable.")
+            else:
+                playlists_with_unavailable += 1
+                print(f"  Found {result.unavailable_count} unavailable track(s) in Liked Songs.")
+                if verbose or dry_run:
+                    print(format_unavailable_report(
+                        result.unavailable_tracks,
+                        result.total_items,
+                        "Liked Songs",
+                        target_pl_name,
+                        verbose=verbose,
+                    ))
+
+                if dry_run:
+                    total_moved += result.unavailable_count
+                else:
+                    should_move = True
+                    if not auto_yes:
+                        prompt = f"  Move {result.unavailable_count} unavailable track(s) from Liked Songs to \"{target_pl_name}\"?"
+                        if not _confirm(prompt):
+                            print("  Skipped Liked Songs.")
+                            should_move = False
+
+                    if should_move:
+                        if store:
+                            backup = build_liked_backup(sp)
+                            meta = store.save(backup)
+                            print(f"  Saved pre-cleanup backup: {meta.backup_id}")
+
+                        added, removed = move_unavailable_tracks(
+                            sp, result, target_pl_id, existing_target_uris=existing_target_uris
+                        )
+                        total_moved += removed
+                        print(f"  Moved {removed} track(s) to \"{target_pl_name}\".")
+        except Exception as exc:
+            print(f"  FAILED Liked Songs: {exc}")
+            failed_playlists.append(("Liked Songs", str(exc)))
+
+    print("\n" + "=" * 50)
+    action_verb = "Would move" if dry_run else "Moved"
+    dry_tag = " (dry run)" if dry_run else ""
+    print(
+        f"Unavailable cleanup complete{dry_tag}: {action_verb} {total_moved} track(s) across "
+        f"{playlists_with_unavailable} location(s) to \"{target_pl_name}\"."
+    )
+    if failed_playlists:
+        print(f"{len(failed_playlists)} location(s) encountered errors:")
         for name, err in failed_playlists:
             print(f"  - {name}: {err}")
         return 1

@@ -112,17 +112,24 @@ def resolve_playlist(sp: Spotify, query: str) -> dict[str, Any]:
     raise SystemExit(f"Playlist not found: {query}")
 
 
-def fetch_playlist_items(sp: Spotify, playlist_id: str) -> list[dict[str, Any]]:
+def fetch_playlist_items(
+    sp: Spotify, playlist_id: str, market: str | None = None
+) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     offset = 0
     plid = sp._get_id("playlist", playlist_id)
     while True:
+        kwargs: dict[str, Any] = {
+            "offset": offset,
+            "limit": 100,
+            "additional_types": "track,episode",
+        }
+        if market:
+            kwargs["market"] = market
         page = with_retry(
             sp._get,
             f"playlists/{plid}/items",
-            offset=offset,
-            limit=100,
-            additional_types="track,episode",
+            **kwargs,
         )
         raw_batch = page.get("items") or []
         batch = [item for item in raw_batch if item]
@@ -135,11 +142,16 @@ def fetch_playlist_items(sp: Spotify, playlist_id: str) -> list[dict[str, Any]]:
     return items
 
 
-def fetch_liked_tracks(sp: Spotify) -> list[dict[str, Any]]:
+def fetch_liked_tracks(
+    sp: Spotify, market: str | None = None
+) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     offset = 0
     while True:
-        page = with_retry(sp.current_user_saved_tracks, limit=50, offset=offset)
+        kwargs: dict[str, Any] = {"limit": 50, "offset": offset}
+        if market:
+            kwargs["market"] = market
+        page = with_retry(sp.current_user_saved_tracks, **kwargs)
         raw_batch = page.get("items") or []
         batch = [item for item in raw_batch if item]
         items.extend(batch)
@@ -257,8 +269,7 @@ def remove_playlist_track_positions(
     Returns:
         The latest snapshot_id from Spotify after update, or None.
     """
-    valid_items = [(uri, pos) for uri, pos in track_positions if uri]
-    if not valid_items:
+    if not track_positions:
         return snapshot_id
 
     plid = sp._get_id("playlist", playlist_id)
@@ -266,7 +277,7 @@ def remove_playlist_track_positions(
         raw_items = fetch_playlist_items(sp, plid)
         all_tracks = [TrackItem.from_spotify_item(item, i) for i, item in enumerate(raw_items)]
 
-    positions_to_remove = {pos for _, pos in valid_items}
+    positions_to_remove = {pos for _, pos in track_positions}
     retained_uris = [
         t.uri for t in all_tracks
         if t.position not in positions_to_remove and t.uri
