@@ -295,6 +295,70 @@ python -m spotify_tools like-all --public -y
 
 ---
 
+### 11. Move Unavailable Songs to Graveyard Playlist ('🪦 Unavailable')
+
+Scan your playlists or Liked Songs library for tracks that have become unavailable (greyed out / unplayable due to licensing changes or market restrictions), move them into a dedicated graveyard playlist (default: `'🪦 Unavailable'`), and remove them from their original locations:
+
+```bash
+# Scan a specific playlist and move unavailable songs to '🪦 Unavailable'
+python -m spotify_tools unavailable --playlist <id|url|name>
+
+# Preview unavailable songs without making changes (Dry Run)
+python -m spotify_tools unavailable --playlist <id|url|name> --dry-run
+
+# Show verbose track listing (includes added dates and Spotify URIs)
+python -m spotify_tools unavailable --playlist <id|url|name> -v
+
+# Skip interactive confirmation prompt
+python -m spotify_tools unavailable --playlist <id|url|name> -y
+
+# Skip creating a pre-cleanup backup snapshot (backup is enabled by default)
+python -m spotify_tools unavailable --playlist <id|url|name> --no-backup
+
+# Specify a custom target graveyard playlist (default: '🪦 Unavailable')
+python -m spotify_tools unavailable --playlist <id|url|name> --target-playlist "Dead Songs"
+
+# Scan "Liked Songs" library for unavailable tracks
+python -m spotify_tools unavailable --liked
+python -m spotify_tools unavailable --liked --dry-run
+
+# Scan all playlists across your library
+python -m spotify_tools unavailable --all
+
+# Scan all playlists AND Liked Songs library
+python -m spotify_tools unavailable --all --include-liked
+
+# Filter to only scan public playlists
+python -m spotify_tools unavailable --all --public
+python -m spotify_tools unavailable --all --public-only
+python -m spotify_tools unavailable --playlist <id|url|name> --public-only
+
+# Filter to only scan private playlists
+python -m spotify_tools unavailable --all --private
+python -m spotify_tools unavailable --all --private-only
+
+# Only scan playlists owned by you
+python -m spotify_tools unavailable --all --owned-only
+
+# Skip empty playlists
+python -m spotify_tools unavailable --all --skip-empty
+
+# Optional delay (in seconds) between playlists to throttle API requests
+python -m spotify_tools unavailable --all --delay 1.0
+
+# Aliases: 'move-unavailable', 'clean-unavailable', and 'graveyard' work identically
+python -m spotify_tools move-unavailable --playlist "Playlist-2"
+python -m spotify_tools clean-unavailable --all --public -y
+python -m spotify_tools graveyard --liked
+```
+
+- **Accurate Availability Detection**: Evaluates Spotify's `is_playable` status, region/market `restrictions`, and market availability against your Spotify account country.
+- **Graveyard Target Protection**: Automatically prevents duplicates from accumulating in `'🪦 Unavailable'` if the track has already been moved there from another playlist, and automatically skips scanning the graveyard playlist itself during `--all` scans.
+- **Pre-Cleanup Backup Safeguard**: Automatically creates a backup snapshot of modified playlists or Liked Songs before removing tracks, so changes can be reverted anytime with `restore`.
+- **Live Track Logging**: Clearly prints each affected track with position number, title, artist, and album before prompting for confirmation.
+
+---
+
 ## Implementation Checklist
 
 ### Core Features
@@ -314,6 +378,7 @@ python -m spotify_tools like-all --public -y
 - [ ] Backup diff tool (compare snapshots to view added / removed tracks over time)
 - [x] Playlist deduplication and cleanup tool (find and remove duplicate tracks)
 - [x] Sync playlist tracks to Liked Songs library (`sync-liked` / `like-playlist` / `like-all`)
+- [x] Scan and move unavailable tracks to graveyard playlist (`unavailable` / `move-unavailable` / `graveyard`)
 - [ ] Incremental synchronization (sync tracks without wiping the destination playlist)
 
 ### Storage & Export
