@@ -262,7 +262,7 @@ def format_unavailable_report(
         return f"All {total_items} track(s) in \"{source_name}\" are playable / available."
 
     lines: list[str] = [
-        f"Unavailable tracks to move to \"{target_name}\" ({len(unavailable_tracks)} tracks):\n"
+        f"Unavailable tracks to move to \"{target_name}\" from \"{source_name}\" ({len(unavailable_tracks)} tracks):\n"
     ]
 
     for idx, track in enumerate(unavailable_tracks, 1):

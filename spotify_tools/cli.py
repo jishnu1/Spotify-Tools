@@ -1188,11 +1188,18 @@ def _unavailable_playlist(args: argparse.Namespace, playlist_ref: str) -> int:
         print(f"Playlist \"{source_name}\" ({source_id}) is public, but --private-only was specified. Skipping.")
         return 0
 
-    print(f"Scanning playlist \"{source_name}\" ({source_id}) for unavailable tracks...")
+    vis_str = "public" if is_public else "private"
+    print(f"Checking playlist \"{source_name}\" ({source_id}) [{vis_str}]...")
     result = scan_playlist_for_unavailable(sp, source_pl)
 
+    skipped_info = f", {result.skipped_count} local skipped" if result.skipped_count else ""
+    playable_count = result.total_items - result.unavailable_count - result.skipped_count
+    print(f"Playlist has {result.total_items} tracks ({playable_count} playable{skipped_info}).")
+    print(f"  - Playable / available:             {playable_count}")
+    print(f"  - Unavailable to move to graveyard: {result.unavailable_count}\n")
+
     if result.unavailable_count == 0:
-        print(f"All {result.total_items} track(s) in \"{source_name}\" are playable / available.")
+        print(f"All tracks in \"{source_name}\" are playable / available.")
         return 0
 
     print(format_unavailable_report(
@@ -1239,11 +1246,17 @@ def _unavailable_liked(args: argparse.Namespace) -> int:
     target_pl_id = target_pl["id"]
     target_pl_name = target_pl.get("name") or target_ref
 
-    print("Scanning Liked Songs library for unavailable tracks...")
+    print("Checking Liked Songs library...")
     result = scan_liked_for_unavailable(sp)
 
+    skipped_info = f", {result.skipped_count} local skipped" if result.skipped_count else ""
+    playable_count = result.total_items - result.unavailable_count - result.skipped_count
+    print(f"Liked Songs library has {result.total_items} tracks ({playable_count} playable{skipped_info}).")
+    print(f"  - Playable / available:             {playable_count}")
+    print(f"  - Unavailable to move to graveyard: {result.unavailable_count}\n")
+
     if result.unavailable_count == 0:
-        print(f"All {result.total_items} track(s) in Liked Songs are playable / available.")
+        print("All tracks in Liked Songs are playable / available.")
         return 0
 
     print(format_unavailable_report(
@@ -1347,29 +1360,41 @@ def _unavailable_all(args: argparse.Namespace) -> int:
     playlists_with_unavailable = 0
     failed_playlists: list[tuple[str, str]] = []
 
-    print(f"Scanning {total_playlists} target(s) for unavailable songs...")
-    print(f"Destination: \"{target_pl_name}\" ({target_pl_id})\n")
+    filters = []
+    if owned_only:
+        filters.append("owned only")
+    if public_only:
+        filters.append("public only")
+    elif private_only:
+        filters.append("private only")
+    filter_str = f" ({', '.join(filters)})" if filters else ""
+    print(f"Found {len(playlists)} playlist{'s' if len(playlists) != 1 else ''}{filter_str} to process.")
+    print(f"Destination graveyard: \"{target_pl_name}\" ({target_pl_id})\n")
 
     for idx, pl in enumerate(playlists, 1):
         name = pl.get("name") or "Untitled"
         plid = pl.get("id", "unknown")
-        print(f"[{idx}/{total_playlists}] Checking \"{name}\" ({plid})...")
+        visibility = "public" if pl.get("public") else "private"
+        print(f"[{idx}/{total_playlists}] Checking \"{name}\" ({plid}) [{visibility}]...", end=" ", flush=True)
 
         try:
             result = scan_playlist_for_unavailable(sp, pl)
             if result.unavailable_count == 0:
-                print(f"  All {result.total_items} track(s) are playable.")
+                print(f"all {result.total_items} track(s) are playable")
             else:
                 playlists_with_unavailable += 1
-                print(f"  Found {result.unavailable_count} unavailable track(s) (out of {result.total_items} total).")
-                if verbose or dry_run:
-                    print(format_unavailable_report(
-                        result.unavailable_tracks,
-                        result.total_items,
-                        name,
-                        target_pl_name,
-                        verbose=verbose,
-                    ))
+                skipped_info = f", {result.skipped_count} local skipped" if result.skipped_count else ""
+                print(f"found {result.unavailable_count} unavailable track(s) to move (out of {result.total_items} total{skipped_info}):")
+                for t_idx, t in enumerate(result.unavailable_tracks, 1):
+                    artists = ", ".join(t.artists) if t.artists else "Unknown Artist"
+                    album_str = f" | Album: {t.album}" if t.album else ""
+                    pos_str = f"[pos #{t.position + 1}] "
+                    print(f"    [{t_idx}] {pos_str}\"{t.name}\" by {artists}{album_str}")
+                    if verbose:
+                        if t.added_at:
+                            print(f"          Added: {t.added_at[:10]}")
+                        if t.uri:
+                            print(f"          URI:   {t.uri}")
 
                 if dry_run:
                     total_moved += result.unavailable_count
@@ -1393,29 +1418,32 @@ def _unavailable_all(args: argparse.Namespace) -> int:
                         total_moved += removed
                         print(f"  Moved {removed} track(s) to \"{target_pl_name}\".")
         except Exception as exc:
-            print(f"  FAILED: {exc}")
+            print(f"FAILED: {exc}")
             failed_playlists.append((name, str(exc)))
 
         if delay > 0 and idx < total_playlists:
             time.sleep(delay)
 
     if include_liked:
-        print(f"\n[{total_playlists}/{total_playlists}] Checking Liked Songs library...")
+        print(f"\n[{total_playlists}/{total_playlists}] Checking Liked Songs library...", end=" ", flush=True)
         try:
             result = scan_liked_for_unavailable(sp)
             if result.unavailable_count == 0:
-                print(f"  All {result.total_items} track(s) in Liked Songs are playable.")
+                print(f"all {result.total_items} track(s) in Liked Songs are playable")
             else:
                 playlists_with_unavailable += 1
-                print(f"  Found {result.unavailable_count} unavailable track(s) in Liked Songs.")
-                if verbose or dry_run:
-                    print(format_unavailable_report(
-                        result.unavailable_tracks,
-                        result.total_items,
-                        "Liked Songs",
-                        target_pl_name,
-                        verbose=verbose,
-                    ))
+                skipped_info = f", {result.skipped_count} local skipped" if result.skipped_count else ""
+                print(f"found {result.unavailable_count} unavailable track(s) to move (out of {result.total_items} total{skipped_info}):")
+                for t_idx, t in enumerate(result.unavailable_tracks, 1):
+                    artists = ", ".join(t.artists) if t.artists else "Unknown Artist"
+                    album_str = f" | Album: {t.album}" if t.album else ""
+                    pos_str = f"[pos #{t.position + 1}] "
+                    print(f"    [{t_idx}] {pos_str}\"{t.name}\" by {artists}{album_str}")
+                    if verbose:
+                        if t.added_at:
+                            print(f"          Added: {t.added_at[:10]}")
+                        if t.uri:
+                            print(f"          URI:   {t.uri}")
 
                 if dry_run:
                     total_moved += result.unavailable_count

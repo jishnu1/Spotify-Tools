@@ -473,6 +473,52 @@ class TestUnavailableCLI(unittest.TestCase):
         self.assertNotIn("Checking \"🪦 Unavailable\"", output)
 
     @patch("spotify_tools.cli.get_spotify_client")
+    def test_cli_unavailable_all_track_logging(self, mock_client):
+        mock_sp = MagicMock()
+        mock_client.return_value = mock_sp
+
+        mock_sp.current_user_playlists.return_value = {
+            "items": [
+                {"id": "grav_id", "name": "🪦 Unavailable"},
+                {"id": "pl2_id", "name": "Playlist-2", "public": True},
+            ],
+            "next": None,
+        }
+        mock_sp.playlist.side_effect = lambda plid: {"id": plid, "name": "Playlist-2", "public": True}
+        mock_sp._get_id.side_effect = lambda _, x: x
+
+        def mock_get(url, *args, **kwargs):
+            if "grav_id" in url:
+                return {"items": [], "next": None}
+            return {
+                "items": [
+                    {
+                        "track": {
+                            "id": "mango_id",
+                            "name": "Mango",
+                            "uri": "spotify:track:mango_id",
+                            "artists": [{"name": "Peach"}],
+                            "album": {"name": "Fruit Bowl"},
+                            "is_playable": False,
+                            "is_local": False,
+                        },
+                        "added_at": "2024-01-01T00:00:00Z",
+                    }
+                ],
+                "next": None,
+            }
+
+        mock_sp._get.side_effect = mock_get
+
+        with patch("sys.stdout", new_callable=io.StringIO) as mock_out:
+            code = main(["unavailable", "--all", "--dry-run"])
+
+        self.assertEqual(code, 0)
+        output = mock_out.getvalue()
+        self.assertIn("found 1 unavailable track(s) to move", output)
+        self.assertIn("[1] [pos #1] \"Mango\" by Peach | Album: Fruit Bowl", output)
+
+    @patch("spotify_tools.cli.get_spotify_client")
     def test_cli_unavailable_target_itself_ref(self, mock_client):
         mock_sp = MagicMock()
         mock_client.return_value = mock_sp
