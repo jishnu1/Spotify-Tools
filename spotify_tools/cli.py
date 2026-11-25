@@ -762,7 +762,7 @@ def _dedupe_playlist(args: argparse.Namespace) -> int:
     if getattr(args, "backup", True):
         store = get_store()
         print(f"\nCreating pre-cleanup backup for \"{name}\"...")
-        backup = build_backup(sp, playlist)
+        backup = build_backup(sp, playlist, tracks=tracks)
         meta = store.save(backup)
         backup_id = meta.backup_id
         print(f"Saved pre-cleanup backup {meta.backup_id}")
@@ -820,7 +820,7 @@ def _dedupe_liked(args: argparse.Namespace) -> int:
     if getattr(args, "backup", True):
         store = get_store()
         print("\nCreating pre-cleanup backup for 'Liked Songs'...")
-        backup = build_liked_backup(sp)
+        backup = build_liked_backup(sp, tracks=tracks)
         meta = store.save(backup)
         backup_id = meta.backup_id
         print(f"Saved pre-cleanup backup {meta.backup_id}")
@@ -916,7 +916,7 @@ def _dedupe_all(args: argparse.Namespace) -> int:
                 continue
 
         if backup_enabled and store:
-            backup = build_backup(sp, pl)
+            backup = build_backup(sp, pl, tracks=tracks)
             meta = store.save(backup)
             print(f"Saved pre-cleanup backup: {meta.backup_id}")
 
@@ -1226,7 +1226,7 @@ def _unavailable_playlist(args: argparse.Namespace, playlist_ref: str) -> int:
     if getattr(args, "backup", True):
         store = get_store()
         if store:
-            backup = build_backup(sp, source_pl)
+            backup = build_backup(sp, source_pl, tracks=result.all_tracks)
             meta = store.save(backup)
             print(f"Saved pre-cleanup backup: {meta.backup_id}")
 
@@ -1283,7 +1283,7 @@ def _unavailable_liked(args: argparse.Namespace) -> int:
     if getattr(args, "backup", True):
         store = get_store()
         if store:
-            backup = build_liked_backup(sp)
+            backup = build_liked_backup(sp, tracks=result.all_tracks)
             meta = store.save(backup)
             print(f"Saved pre-cleanup backup: {meta.backup_id}")
 
@@ -1408,7 +1408,7 @@ def _unavailable_all(args: argparse.Namespace) -> int:
 
                     if should_move:
                         if store:
-                            backup = build_backup(sp, pl)
+                            backup = build_backup(sp, pl, tracks=result.all_tracks)
                             meta = store.save(backup)
                             print(f"  Saved pre-cleanup backup: {meta.backup_id}")
 
@@ -1457,7 +1457,7 @@ def _unavailable_all(args: argparse.Namespace) -> int:
 
                     if should_move:
                         if store:
-                            backup = build_liked_backup(sp)
+                            backup = build_liked_backup(sp, tracks=result.all_tracks)
                             meta = store.save(backup)
                             print(f"  Saved pre-cleanup backup: {meta.backup_id}")
 

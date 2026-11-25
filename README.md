@@ -241,7 +241,7 @@ python -m spotify_tools cleanup --playlist <id|url|name>
 ```
 
 - **In-place Descending Removal**: Deletes duplicates in descending position order to preserve the original `added_at` timestamps, collaborator info, and playlist order for all kept tracks. When deduplicating "Liked Songs", uses Spotify's modern `DELETE /v1/me/library` endpoint.
-- **Pre-Cleanup Backup Safeguard**: Automatically creates a backup snapshot before modifying the playlist or Liked Songs library so you can restore at any time using `python -m spotify_tools restore --backup <backup_id> --mode replace`.
+- **Pre-Cleanup Backup Safeguard**: Automatically creates a backup snapshot before modifying the playlist or Liked Songs library so you can restore at any time using `python -m spotify_tools restore --backup <backup_id> --mode replace`. Reuses already-scanned tracks in memory to create the snapshot instantly without redundant network calls.
 
 ---
 
@@ -355,7 +355,7 @@ python -m spotify_tools graveyard --liked
 - **Modern Library API Integration**: Removes unavailable tracks from your Liked Songs library using Spotify's modern `DELETE /v1/me/library` endpoint with URI batching (up to 40 per request) and automatic legacy fallback.
 - **Accurate Availability Detection**: Evaluates Spotify's `is_playable` status, region/market `restrictions`, and market availability against your Spotify account country while preserving local files.
 - **Graveyard Target Protection**: Non-destructively archives unavailable tracks into `'🪦 Unavailable'` before removing them from the source, automatically avoids duplicate accumulation in the graveyard, and skips scanning the graveyard playlist itself.
-- **Pre-Cleanup Backup Safeguard**: Automatically creates a backup snapshot of modified playlists or Liked Songs before removing tracks (enabled by default; skip with `--no-backup`), allowing full recovery at any time with `restore`.
+- **Pre-Cleanup Backup Safeguard**: Automatically creates a backup snapshot of modified playlists or Liked Songs before removing tracks (enabled by default; skip with `--no-backup`), allowing full recovery at any time with `restore`. Reuses already-scanned tracks in memory to create the snapshot instantly without duplicate API requests.
 - **Dry-Run & Confirmation Prompts**: Preview any unavailable tracks without modifying playlists or library using `--dry-run`; interactive confirmation (`[y/N]`) is required before modifying unless `-y` is provided.
 - **Live Track Logging**: Clearly prints each affected track with position number, title, artist, album, and Spotify URI (`-v`) before prompting for confirmation.
 

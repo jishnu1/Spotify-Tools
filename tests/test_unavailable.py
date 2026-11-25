@@ -659,6 +659,8 @@ class TestUnavailableCLI(unittest.TestCase):
         mock_sp._post.assert_called_with("playlists/grav_id/items", payload=["spotify:track:unavail_liked_id"])
         # Removed from user library via DELETE /me/library
         mock_sp._delete.assert_called_once_with("me/library", uris="spotify:track:unavail_liked_id")
+        # Ensure backup reused the already-scanned tracks without a duplicate scan
+        mock_sp.current_user_saved_tracks.assert_called_once()
 
     def test_to_track_uri_formats(self):
         from spotify_tools.spotify import to_track_uri

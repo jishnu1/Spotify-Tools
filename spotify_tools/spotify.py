@@ -163,7 +163,9 @@ def fetch_liked_tracks(
     return items
 
 
-def build_liked_backup(sp: Spotify) -> PlaylistBackup:
+def build_liked_backup(
+    sp: Spotify, tracks: list[TrackItem] | None = None
+) -> PlaylistBackup:
     owner_id = ""
     try:
         me = with_retry(sp.current_user)
@@ -171,8 +173,9 @@ def build_liked_backup(sp: Spotify) -> PlaylistBackup:
     except Exception:
         pass
 
-    raw_items = fetch_liked_tracks(sp)
-    tracks = [TrackItem.from_spotify_item(item, i) for i, item in enumerate(raw_items)]
+    if tracks is None:
+        raw_items = fetch_liked_tracks(sp)
+        tracks = [TrackItem.from_spotify_item(item, i) for i, item in enumerate(raw_items)]
     playlist_info = PlaylistInfo(
         id=LIKED_SONGS_ID,
         name=LIKED_SONGS_NAME,
@@ -185,17 +188,22 @@ def build_liked_backup(sp: Spotify) -> PlaylistBackup:
     return PlaylistBackup(playlist=playlist_info, tracks=tracks)
 
 
-def build_backup(sp: Spotify, playlist_ref_or_dict: str | dict[str, Any]) -> PlaylistBackup:
+def build_backup(
+    sp: Spotify,
+    playlist_ref_or_dict: str | dict[str, Any],
+    tracks: list[TrackItem] | None = None,
+) -> PlaylistBackup:
     if isinstance(playlist_ref_or_dict, str) and is_liked_songs_ref(playlist_ref_or_dict):
-        return build_liked_backup(sp)
+        return build_liked_backup(sp, tracks=tracks)
     if isinstance(playlist_ref_or_dict, dict):
         playlist = playlist_ref_or_dict
     else:
         playlist = resolve_playlist(sp, playlist_ref_or_dict)
     if playlist.get("id") == LIKED_SONGS_ID:
-        return build_liked_backup(sp)
-    raw_items = fetch_playlist_items(sp, playlist["id"])
-    tracks = [TrackItem.from_spotify_item(item, i) for i, item in enumerate(raw_items)]
+        return build_liked_backup(sp, tracks=tracks)
+    if tracks is None:
+        raw_items = fetch_playlist_items(sp, playlist["id"])
+        tracks = [TrackItem.from_spotify_item(item, i) for i, item in enumerate(raw_items)]
     return PlaylistBackup(playlist=PlaylistInfo.from_spotify(playlist), tracks=tracks)
 
 
