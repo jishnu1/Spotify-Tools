@@ -240,8 +240,8 @@ python -m spotify_tools deduplicate --playlist <id|url|name>
 python -m spotify_tools cleanup --playlist <id|url|name>
 ```
 
-- **In-place Descending Removal**: Deletes duplicates in descending position order to preserve the original `added_at` timestamps, collaborator info, and playlist order for all kept tracks.
-- **Pre-Cleanup Backup Safeguard**: Automatically creates a backup snapshot before modifying the playlist so you can restore at any time using `python -m spotify_tools restore --backup <backup_id> --mode replace`.
+- **In-place Descending Removal**: Deletes duplicates in descending position order to preserve the original `added_at` timestamps, collaborator info, and playlist order for all kept tracks. When deduplicating "Liked Songs", uses Spotify's modern `DELETE /v1/me/library` endpoint.
+- **Pre-Cleanup Backup Safeguard**: Automatically creates a backup snapshot before modifying the playlist or Liked Songs library so you can restore at any time using `python -m spotify_tools restore --backup <backup_id> --mode replace`.
 
 ---
 
@@ -289,7 +289,7 @@ python -m spotify_tools like <id|url|name>
 python -m spotify_tools like-all --public -y
 ```
 
-- **Smart Caching & Batching**: Checks track status in batches of 50 via Spotify's `me/tracks/contains` endpoint, minimizing API round trips. Tracks are cached across playlists in bulk operations to avoid redundant queries.
+- **Smart Caching & Batching**: Checks and saves tracks using Spotify's modern `/v1/me/library` endpoints in 40-item URI chunks, minimizing API round trips. Tracks are cached across playlists in bulk operations to avoid redundant queries.
 - **Deduplication & Local Track Safeguards**: Automatically deduplicates tracks within playlists and skips local/unavailable tracks and podcast episodes that cannot be saved to Liked Songs.
 - **Dry-run & Confirmation**: Previews unliked tracks and prompts for confirmation before adding unless `--dry-run` or `-y` is provided.
 
@@ -352,10 +352,12 @@ python -m spotify_tools clean-unavailable --all --public -y
 python -m spotify_tools graveyard --liked
 ```
 
-- **Accurate Availability Detection**: Evaluates Spotify's `is_playable` status, region/market `restrictions`, and market availability against your Spotify account country.
-- **Graveyard Target Protection**: Automatically prevents duplicates from accumulating in `'🪦 Unavailable'` if the track has already been moved there from another playlist, and automatically skips scanning the graveyard playlist itself during `--all` scans.
-- **Pre-Cleanup Backup Safeguard**: Automatically creates a backup snapshot of modified playlists or Liked Songs before removing tracks, so changes can be reverted anytime with `restore`.
-- **Live Track Logging**: Clearly prints each affected track with position number, title, artist, and album before prompting for confirmation.
+- **Modern Library API Integration**: Removes unavailable tracks from your Liked Songs library using Spotify's modern `DELETE /v1/me/library` endpoint with URI batching (up to 40 per request) and automatic legacy fallback.
+- **Accurate Availability Detection**: Evaluates Spotify's `is_playable` status, region/market `restrictions`, and market availability against your Spotify account country while preserving local files.
+- **Graveyard Target Protection**: Non-destructively archives unavailable tracks into `'🪦 Unavailable'` before removing them from the source, automatically avoids duplicate accumulation in the graveyard, and skips scanning the graveyard playlist itself.
+- **Pre-Cleanup Backup Safeguard**: Automatically creates a backup snapshot of modified playlists or Liked Songs before removing tracks (enabled by default; skip with `--no-backup`), allowing full recovery at any time with `restore`.
+- **Dry-Run & Confirmation Prompts**: Preview any unavailable tracks without modifying playlists or library using `--dry-run`; interactive confirmation (`[y/N]`) is required before modifying unless `-y` is provided.
+- **Live Track Logging**: Clearly prints each affected track with position number, title, artist, album, and Spotify URI (`-v`) before prompting for confirmation.
 
 ---
 
