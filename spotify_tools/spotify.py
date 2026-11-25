@@ -289,7 +289,7 @@ def remove_playlist_track_positions(
 def to_track_uri(track_ref: str) -> str:
     """Ensure a track identifier is formatted as a Spotify track URI."""
     track_ref = track_ref.strip()
-    if track_ref.startswith("spotify:track:"):
+    if track_ref.startswith("spotify:"):
         return track_ref
     if "open.spotify.com/track/" in track_ref:
         track_ref = track_ref.split("track/")[1].split("?")[0]
@@ -299,6 +299,9 @@ def to_track_uri(track_ref: str) -> str:
 def remove_liked_tracks(sp: Spotify, track_uris_or_ids: list[str]) -> None:
     """Remove tracks from the current user's 'Liked Songs' library.
 
+    Uses Spotify's modern DELETE /v1/me/library endpoint (up to 40 URIs per request).
+    Falls back to DELETE /v1/me/tracks if needed.
+
     Args:
         sp: Authenticated Spotipy client.
         track_uris_or_ids: List of track URIs or IDs to remove.
@@ -307,10 +310,17 @@ def remove_liked_tracks(sp: Spotify, track_uris_or_ids: list[str]) -> None:
     if not valid_tracks:
         return
 
-    # Spotify's me/tracks endpoint supports up to 50 tracks per DELETE call
-    for i in range(0, len(valid_tracks), 50):
-        chunk = valid_tracks[i : i + 50]
-        with_retry(sp.current_user_saved_tracks_delete, tracks=chunk)
+    uris = [to_track_uri(t) for t in valid_tracks]
+    for i in range(0, len(uris), 40):
+        chunk = uris[i : i + 40]
+        try:
+            with_retry(sp._delete, "me/library", uris=",".join(chunk))
+        except SpotifyException as exc:
+            if exc.http_status in (404, 403):
+                legacy_ids = [u.split(":")[-1] for u in chunk]
+                with_retry(sp.current_user_saved_tracks_delete, tracks=legacy_ids)
+            else:
+                raise
 
 
 def add_liked_tracks(sp: Spotify, track_uris_or_ids: list[str]) -> None:

@@ -248,12 +248,20 @@ class TestSpotifyRemovalFunctions(unittest.TestCase):
         mock_sp = MagicMock()
         uris = [f"spotify:track:{i}" for i in range(75)]
         remove_liked_tracks(mock_sp, uris)
-        # Should be chunked into 50 and 25
-        self.assertEqual(mock_sp.current_user_saved_tracks_delete.call_count, 2)
-        mock_sp.current_user_saved_tracks_delete.assert_has_calls([
-            call(tracks=uris[:50]),
-            call(tracks=uris[50:]),
+        # Should be chunked into 40 and 35 using DELETE /me/library
+        self.assertEqual(mock_sp._delete.call_count, 2)
+        mock_sp._delete.assert_has_calls([
+            call("me/library", uris=",".join(uris[:40])),
+            call("me/library", uris=",".join(uris[40:])),
         ])
+
+    def test_remove_liked_tracks_fallback(self):
+        from spotipy.exceptions import SpotifyException
+        mock_sp = MagicMock()
+        mock_sp._delete.side_effect = SpotifyException(404, -1, "Not Found")
+        uris = ["spotify:track:id1", "spotify:track:id2"]
+        remove_liked_tracks(mock_sp, uris)
+        mock_sp.current_user_saved_tracks_delete.assert_called_once_with(tracks=["id1", "id2"])
 
 
 class TestDedupeCLI(unittest.TestCase):
@@ -444,7 +452,7 @@ class TestDedupeCLI(unittest.TestCase):
         out = buf.getvalue()
         self.assertIn("Found 1 duplicate track(s)", out)
         self.assertIn("Successfully removed 1 duplicate track(s)", out)
-        mock_sp.current_user_saved_tracks_delete.assert_called_once_with(tracks=["spotify:track:t2"])
+        mock_sp._delete.assert_called_once_with("me/library", uris="spotify:track:t2")
 
     @patch("spotify_tools.cli.get_spotify_client")
     def test_dedupe_all_dry_run(self, mock_get_client):

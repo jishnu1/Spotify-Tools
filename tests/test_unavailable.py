@@ -336,10 +336,30 @@ class TestScanAndMoveUnavailable(unittest.TestCase):
             added, removed = move_unavailable_tracks(
                 mock_sp, result, target_playlist_id="target_grav_id", existing_target_uris=set()
             )
-            mock_remove_liked.assert_called_once_with(mock_sp, ["mango"])
+            mock_remove_liked.assert_called_once_with(mock_sp, ["spotify:track:mango"])
 
         self.assertEqual(added, 1)
         self.assertEqual(removed, 1)
+
+    def test_move_unavailable_tracks_from_liked_songs_delete_api(self):
+        mock_sp = MagicMock()
+        unavail = TrackItem(0, "spotify:track:mango", "mango", "Mango", ["Peach"], "Alb", None, False, is_playable=False)
+        result = ScanUnavailableResult(
+            source_id=LIKED_SONGS_ID,
+            source_name=LIKED_SONGS_NAME,
+            is_public=False,
+            total_items=1,
+            unavailable_tracks=[unavail],
+            skipped_count=0,
+        )
+
+        added, removed = move_unavailable_tracks(
+            mock_sp, result, target_playlist_id="target_grav_id", existing_target_uris=set()
+        )
+        self.assertEqual(added, 1)
+        self.assertEqual(removed, 1)
+        # Verifies DELETE /me/library is called with the track URI
+        mock_sp._delete.assert_called_once_with("me/library", uris="spotify:track:mango")
 
 
 class TestUnavailableCLI(unittest.TestCase):
@@ -535,6 +555,120 @@ class TestUnavailableCLI(unittest.TestCase):
         self.assertEqual(code, 0)
         output = mock_out.getvalue()
         self.assertIn("is the target unavailable playlist. Skipping.", output)
+
+    @patch("spotify_tools.cli.get_spotify_client")
+    def test_cli_unavailable_liked_dry_run(self, mock_client):
+        mock_sp = MagicMock()
+        mock_client.return_value = mock_sp
+
+        mock_sp.current_user.return_value = {"id": "test_user", "country": "US"}
+        mock_sp._get_id.side_effect = lambda _, x: x
+        mock_sp.current_user_playlists.return_value = {
+            "items": [{"id": "grav_id", "name": "🪦 Unavailable"}],
+            "next": None,
+        }
+        mock_sp.playlist.return_value = {"id": "grav_id", "name": "🪦 Unavailable"}
+        mock_sp._get.return_value = {"items": [], "next": None}
+
+        mock_sp.current_user_saved_tracks.return_value = {
+            "items": [
+                {
+                    "track": {
+                        "id": "unavail_liked_id",
+                        "name": "Dead Song",
+                        "uri": "spotify:track:unavail_liked_id",
+                        "artists": [{"name": "Ghost"}],
+                        "album": {"name": "Haunt"},
+                        "is_playable": False,
+                        "is_local": False,
+                    },
+                    "added_at": "2024-01-01T00:00:00Z",
+                },
+                {
+                    "track": {
+                        "id": "good_liked_id",
+                        "name": "Alive Song",
+                        "uri": "spotify:track:good_liked_id",
+                        "artists": [{"name": "Living"}],
+                        "album": {"name": "Life"},
+                        "is_playable": True,
+                        "is_local": False,
+                    },
+                    "added_at": "2024-01-02T00:00:00Z",
+                },
+            ],
+            "next": None,
+        }
+
+        with patch("sys.stdout", new_callable=io.StringIO) as mock_out:
+            code = main(["unavailable", "--liked", "--dry-run"])
+
+        self.assertEqual(code, 0)
+        output = mock_out.getvalue()
+        self.assertIn("Checking Liked Songs library...", output)
+        self.assertIn("Unavailable to move to graveyard: 1", output)
+        self.assertIn("Dead Song", output)
+        self.assertIn("Dry-run mode: 1 track(s) would be moved", output)
+        mock_sp._delete.assert_not_called()
+
+    @patch("spotify_tools.cli.get_store")
+    @patch("spotify_tools.cli.get_spotify_client")
+    def test_cli_unavailable_liked_move_with_delete_library_api(self, mock_client, mock_get_store):
+        mock_sp = MagicMock()
+        mock_client.return_value = mock_sp
+
+        mock_store = MagicMock()
+        mock_store.save.return_value = MagicMock(backup_id="bk_liked_test")
+        mock_get_store.return_value = mock_store
+
+        mock_sp.current_user.return_value = {"id": "test_user", "country": "US"}
+        mock_sp._get_id.side_effect = lambda _, x: x
+        mock_sp.current_user_playlists.return_value = {
+            "items": [{"id": "grav_id", "name": "🪦 Unavailable"}],
+            "next": None,
+        }
+        mock_sp.playlist.return_value = {"id": "grav_id", "name": "🪦 Unavailable"}
+        mock_sp._get.return_value = {"items": [], "next": None}
+
+        mock_sp.current_user_saved_tracks.return_value = {
+            "items": [
+                {
+                    "track": {
+                        "id": "unavail_liked_id",
+                        "name": "Dead Song",
+                        "uri": "spotify:track:unavail_liked_id",
+                        "artists": [{"name": "Ghost"}],
+                        "album": {"name": "Haunt"},
+                        "is_playable": False,
+                        "is_local": False,
+                    },
+                    "added_at": "2024-01-01T00:00:00Z",
+                },
+            ],
+            "next": None,
+        }
+
+        with patch("sys.stdout", new_callable=io.StringIO) as mock_out:
+            code = main(["unavailable", "--liked", "-y"])
+
+        self.assertEqual(code, 0)
+        output = mock_out.getvalue()
+        self.assertIn("Successfully moved 1 track(s) to \"🪦 Unavailable\" and removed from Liked Songs.", output)
+
+        # Added to graveyard
+        mock_sp._post.assert_called_with("playlists/grav_id/items", payload=["spotify:track:unavail_liked_id"])
+        # Removed from user library via DELETE /me/library
+        mock_sp._delete.assert_called_once_with("me/library", uris="spotify:track:unavail_liked_id")
+
+    def test_to_track_uri_formats(self):
+        from spotify_tools.spotify import to_track_uri
+        self.assertEqual(to_track_uri("4iV5W9uYEdYUVa79Axb7Rh"), "spotify:track:4iV5W9uYEdYUVa79Axb7Rh")
+        self.assertEqual(to_track_uri("spotify:track:4iV5W9uYEdYUVa79Axb7Rh"), "spotify:track:4iV5W9uYEdYUVa79Axb7Rh")
+        self.assertEqual(to_track_uri("spotify:episode:1234567890"), "spotify:episode:1234567890")
+        self.assertEqual(
+            to_track_uri("https://open.spotify.com/track/4iV5W9uYEdYUVa79Axb7Rh?si=abc123xyz"),
+            "spotify:track:4iV5W9uYEdYUVa79Axb7Rh",
+        )
 
 
 if __name__ == "__main__":

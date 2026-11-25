@@ -225,8 +225,9 @@ def scan_liked_for_unavailable(
 ) -> ScanUnavailableResult:
     """Scan saved library tracks (Liked Songs) for unavailable tracks."""
     user_market = user_market or get_user_market(sp)
+    market_param = user_market or "from_token"
 
-    raw_items = fetch_liked_tracks(sp)
+    raw_items = fetch_liked_tracks(sp, market=market_param)
     tracks = [
         TrackItem.from_spotify_item(item, i, user_market=user_market)
         for i, item in enumerate(raw_items)
@@ -247,6 +248,7 @@ def scan_liked_for_unavailable(
         total_items=len(tracks),
         unavailable_tracks=unavailable_tracks,
         skipped_count=skipped_count,
+        all_tracks=tracks,
     )
 
 
@@ -315,10 +317,10 @@ def move_unavailable_tracks(
 
     # Remove from source
     if result.source_id == LIKED_SONGS_ID:
-        ids_to_remove = [t.id for t in result.unavailable_tracks if t.id]
-        if ids_to_remove:
-            remove_liked_tracks(sp, ids_to_remove)
-        removed_count = len(ids_to_remove)
+        tracks_to_remove = [t.uri or t.id for t in result.unavailable_tracks if (t.uri or t.id)]
+        if tracks_to_remove:
+            remove_liked_tracks(sp, tracks_to_remove)
+        removed_count = len(tracks_to_remove)
     else:
         positions_to_remove = [(t.uri or "", t.position) for t in result.unavailable_tracks]
         remove_playlist_track_positions(
