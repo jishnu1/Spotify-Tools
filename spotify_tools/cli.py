@@ -1226,6 +1226,7 @@ def _unavailable_playlist(args: argparse.Namespace, playlist_ref: str) -> int:
     if getattr(args, "backup", True):
         store = get_store()
         if store:
+            print(f"\nCreating pre-cleanup backup for \"{source_name}\"...", flush=True)
             backup = build_backup(sp, source_pl, tracks=result.all_tracks)
             meta = store.save(backup)
             print(f"Saved pre-cleanup backup: {meta.backup_id}")
@@ -1283,6 +1284,7 @@ def _unavailable_liked(args: argparse.Namespace) -> int:
     if getattr(args, "backup", True):
         store = get_store()
         if store:
+            print("\nCreating pre-cleanup backup for Liked Songs...", flush=True)
             backup = build_liked_backup(sp, tracks=result.all_tracks)
             meta = store.save(backup)
             print(f"Saved pre-cleanup backup: {meta.backup_id}")

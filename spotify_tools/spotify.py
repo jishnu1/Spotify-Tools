@@ -38,7 +38,7 @@ def is_liked_songs_ref(value: str | None) -> bool:
 
 def with_retry(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
     last_error: SpotifyException | None = None
-    for _ in range(6):
+    for attempt in range(6):
         try:
             return fn(*args, **kwargs)
         except SpotifyException as exc:
@@ -51,6 +51,7 @@ def with_retry(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
                     retry_after = int(exc.headers["Retry-After"])
                 except (TypeError, ValueError):
                     retry_after = 1
+            print(f"Rate limited by Spotify (HTTP 429). Retrying after {retry_after + 1}s...", flush=True)
             time.sleep(retry_after + 1)
     assert last_error is not None
     raise last_error

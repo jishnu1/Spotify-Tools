@@ -46,4 +46,4 @@ def oauth_manager() -> SpotifyOAuth:
 
 
 def get_spotify_client() -> Spotify:
-    return Spotify(auth_manager=oauth_manager())
+    return Spotify(auth_manager=oauth_manager(), requests_timeout=30, status_retries=0)
