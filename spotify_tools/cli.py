@@ -1,11 +1,21 @@
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 import sys
 import time
 
-from spotify_tools.auth import get_spotify_client
+from spotify_tools.auth import ROOT, get_spotify_client
 from spotify_tools.dedupe import find_duplicates, format_duplicate_report
+from spotify_tools.export import (
+    default_filename_for_backup,
+    export_backup_to_file,
+    export_backups_to_directory,
+    export_backups_to_single_file,
+    format_backups_json,
+    render_backup_text,
+    resolve_export_format,
+)
 from spotify_tools.models import PlaylistBackup, TrackItem
 from spotify_tools.spotify import (
     LIKED_SONGS_ID,
@@ -306,6 +316,54 @@ def main(argv: list[str] | None = None) -> int:
         help="Delay in seconds between playlists (when using --all)",
     )
 
+    export_p = sub.add_parser(
+        "export",
+        aliases=["export-backup", "export-backups"],
+        help="Export saved backup(s) to CSV, Excel (.xlsx), Markdown (.md), or JSON",
+    )
+    export_target = export_p.add_mutually_exclusive_group(required=True)
+    export_target.add_argument(
+        "--backup",
+        help="Backup ID, timestamp/filename, or JSON file path",
+    )
+    export_target.add_argument(
+        "--playlist",
+        help="Export backup(s) for a playlist (ID, URL, or name)",
+    )
+    export_target.add_argument(
+        "--liked",
+        "--liked-songs",
+        action="store_true",
+        dest="liked",
+        help="Export backup(s) of 'Liked Songs'",
+    )
+    export_target.add_argument(
+        "--all",
+        action="store_true",
+        help="Export backups across all playlists",
+    )
+    export_p.add_argument(
+        "-f",
+        "--format",
+        dest="format",
+        choices=["csv", "xlsx", "excel", "md", "markdown", "json"],
+        default=None,
+        help="Output format (auto-detected from --output extension, defaults to csv)",
+    )
+    export_p.add_argument(
+        "-o",
+        "--output",
+        default=None,
+        help="Output file path or directory (defaults to data/exports/; use '-' for stdout on text formats)",
+    )
+    export_p.add_argument(
+        "--all-snapshots",
+        "--history",
+        action="store_true",
+        dest="all_snapshots",
+        help="Export all saved snapshots instead of only the latest snapshot per playlist",
+    )
+
     args = parser.parse_args(argv)
     handlers = {
         "login": cmd_login,
@@ -320,6 +378,9 @@ def main(argv: list[str] | None = None) -> int:
         "delete": cmd_delete,
         "rm": cmd_delete,
         "remove": cmd_delete,
+        "export": cmd_export,
+        "export-backup": cmd_export,
+        "export-backups": cmd_export,
         "dedupe": cmd_dedupe,
         "deduplicate": cmd_dedupe,
         "cleanup": cmd_dedupe,
@@ -627,32 +688,7 @@ def cmd_delete(args: argparse.Namespace) -> int:
 
     if args.playlist:
         target_ref = args.playlist
-        if is_liked_songs_ref(target_ref):
-            playlist_id = LIKED_SONGS_ID
-            metas = store.list(playlist_id)
-        else:
-            playlist_id = extract_playlist_id(target_ref)
-            metas = store.list(playlist_id) if playlist_id else []
-
-        if not metas:
-            all_metas = store.list()
-            matched_id = None
-            for m in all_metas:
-                if m.playlist_id == target_ref or m.playlist_name.casefold() == target_ref.casefold():
-                    matched_id = m.playlist_id
-                    break
-            if matched_id:
-                playlist_id = matched_id
-                metas = store.list(playlist_id)
-
-        if not metas:
-            try:
-                sp = get_spotify_client()
-                resolved = resolve_playlist(sp, target_ref)
-                playlist_id = resolved["id"]
-                metas = store.list(playlist_id)
-            except Exception:
-                pass
+        playlist_id, metas = _resolve_store_playlist_metas(store, target_ref)
 
         if not metas:
             print(f"No backups found for playlist: {target_ref}")
@@ -685,6 +721,152 @@ def cmd_delete(args: argparse.Namespace) -> int:
         print(f"Deleted {len(deleted)} backup(s).")
         return 0
 
+    return 0
+
+
+def _resolve_store_playlist_metas(store, target_ref: str):
+    if is_liked_songs_ref(target_ref):
+        playlist_id = LIKED_SONGS_ID
+        metas = store.list(playlist_id)
+    else:
+        playlist_id = extract_playlist_id(target_ref)
+        metas = store.list(playlist_id) if playlist_id else []
+
+    if not metas:
+        all_metas = store.list()
+        matched_id = None
+        for m in all_metas:
+            if m.playlist_id == target_ref or m.playlist_name.casefold() == target_ref.casefold():
+                matched_id = m.playlist_id
+                break
+        if matched_id:
+            playlist_id = matched_id
+            metas = store.list(playlist_id)
+
+    if not metas:
+        try:
+            sp = get_spotify_client()
+            resolved = resolve_playlist(sp, target_ref)
+            playlist_id = resolved["id"]
+            metas = store.list(playlist_id)
+        except Exception:
+            pass
+
+    return playlist_id, metas
+
+
+def cmd_export(args: argparse.Namespace) -> int:
+    store = get_store()
+    all_snapshots = getattr(args, "all_snapshots", False)
+    backups: list[PlaylistBackup] = []
+
+    if args.backup:
+        try:
+            backups = [store.get(args.backup)]
+        except FileNotFoundError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+    elif getattr(args, "liked", False):
+        metas = store.list(LIKED_SONGS_ID)
+        if not metas:
+            print("No backups found for 'Liked Songs'.", file=sys.stderr)
+            return 1
+        selected = metas if all_snapshots else [metas[0]]
+        backups = [store.get(m.backup_id) for m in selected]
+    elif args.playlist:
+        _, metas = _resolve_store_playlist_metas(store, args.playlist)
+        if not metas:
+            print(f"No backups found for playlist: {args.playlist}", file=sys.stderr)
+            return 1
+        selected = metas if all_snapshots else [metas[0]]
+        backups = [store.get(m.backup_id) for m in selected]
+    elif getattr(args, "all", False):
+        metas = store.list()
+        if not metas:
+            print("No backups found.")
+            return 0
+        if all_snapshots:
+            selected = metas
+        else:
+            seen_playlists: set[str] = set()
+            selected = []
+            for m in metas:
+                if m.playlist_id not in seen_playlists:
+                    seen_playlists.add(m.playlist_id)
+                    selected.append(m)
+        backups = [store.get(m.backup_id) for m in selected]
+
+    if not backups:
+        print("No backups found.")
+        return 0
+
+    raw_output = getattr(args, "output", None)
+    try:
+        fmt = resolve_export_format(getattr(args, "format", None), raw_output)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+    if raw_output == "-":
+        if len(backups) == 1:
+            if fmt == "xlsx":
+                print(
+                    "Cannot write binary XLSX output to stdout. Provide a file path with --output.",
+                    file=sys.stderr,
+                )
+                return 1
+            sys.stdout.write(render_backup_text(backups[0], fmt))
+            return 0
+        if fmt == "json":
+            sys.stdout.write(format_backups_json(backups))
+            return 0
+        print(
+            f"Cannot write multiple backups in '{fmt}' format to stdout. "
+            "Provide a directory path with --output, or use --format json.",
+            file=sys.stderr,
+        )
+        return 1
+
+    default_dir = ROOT / "data" / "exports"
+    out_path = Path(raw_output) if raw_output is not None else default_dir
+    is_dir_target = (
+        raw_output is None
+        or (out_path.exists() and out_path.is_dir())
+        or str(raw_output).endswith(("/", "\\"))
+        or (len(backups) > 1 and out_path.suffix == "")
+    )
+
+    if len(backups) == 1:
+        target_file = (
+            out_path / default_filename_for_backup(backups[0], fmt)
+            if is_dir_target
+            else out_path
+        )
+        result = export_backup_to_file(backups[0], target_file, fmt=fmt)
+        print(f"Exported backup {backups[0].backup_id} ({result.format})")
+        print(f"Playlist: {backups[0].playlist.name} ({backups[0].playlist.id})")
+        print(f"Tracks: {result.track_count}")
+        print(f"File: {result.path}")
+        return 0
+
+    if is_dir_target:
+        results = export_backups_to_directory(backups, out_path, fmt=fmt)
+        total_tracks = sum(r.track_count for r in results)
+        print(f"Exported {len(results)} backup(s) ({total_tracks} tracks) as {fmt} to {out_path}")
+        for r in results:
+            print(f"  - {r.path}")
+        return 0
+
+    try:
+        result = export_backups_to_single_file(backups, out_path, fmt=fmt)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+    print(
+        f"Exported {result.backup_count} backup(s) ({result.track_count} tracks) "
+        f"({result.format}) to {result.path}"
+    )
     return 0
 
 

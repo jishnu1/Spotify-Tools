@@ -361,6 +361,43 @@ python -m spotify_tools graveyard --liked
 
 ---
 
+### 12. Export Backups to File
+
+Export saved backups (from either JSON or SQLite storage) to **CSV**, **Excel (`.xlsx`)**, **Markdown table (`.md`)**, or **JSON (`.json`)**:
+
+```bash
+# Export a specific backup (format auto-detected from --output extension)
+python -m spotify_tools export --backup <backup_id|filename|path> -o playlist.csv
+python -m spotify_tools export --backup <backup_id|filename|path> -o playlist.xlsx
+python -m spotify_tools export --backup <backup_id|filename|path> -o playlist.md
+python -m spotify_tools export --backup <backup_id|filename|path> -o playlist.json
+
+# Export the latest backup for a playlist (defaults to data/exports/<name>_<timestamp>.<ext>)
+python -m spotify_tools export --playlist <id|url|name> --format csv
+python -m spotify_tools export --playlist <id|url|name> --format excel -o exports/
+python -m spotify_tools export --playlist <id|url|name> --format markdown -o -
+
+# Export all historical snapshots for a playlist into a directory
+python -m spotify_tools export --playlist <id|url|name> --all-snapshots -f csv -o exports/
+
+# Export Liked Songs backup
+python -m spotify_tools export --liked --format md -o liked_songs.md
+
+# Export the latest backup of every playlist to a directory or a multi-sheet Excel workbook
+python -m spotify_tools export --all --format csv -o exports/
+python -m spotify_tools export --all -o library_backups.xlsx
+python -m spotify_tools export --all -o library_backups.json
+
+# Aliases: 'export-backup' and 'export-backups' work identically
+python -m spotify_tools export-backups --all --format md -o exports/
+```
+
+- **Zero External Dependencies**: Generates CSV, Markdown tables, JSON, and valid multi-sheet `.xlsx` Excel workbooks using Python's standard library.
+- **Auto-Format Detection**: Infers format from `--output` extension (`.csv`, `.xlsx`, `.md`/`.markdown`, `.json`), or accepts `-f` / `--format` (`csv`, `xlsx`/`excel`, `md`/`markdown`, `json`).
+- **Offline-First Resolution**: Resolves `--backup`, `--playlist`, `--liked`, and `--all` directly from your local backup store without requiring Spotify API access when backups exist locally.
+
+---
+
 ## Implementation Checklist
 
 ### Core Features
@@ -388,7 +425,7 @@ python -m spotify_tools graveyard --liked
 - [x] JSON file-based backup storage (`JsonBackupStore`)
 - [x] Abstract storage interface (`BackupStore` protocol) for backend extensibility
 - [x] SQLite database storage backend (`SqliteBackupStore`)
-- [ ] Export backups to CSV, Excel, or Markdown table
+- [x] Export backups to CSV, Excel, or Markdown table
 - [ ] Import playlists from external file formats (CSV, M3U, plain text track lists)
 
 ### CLI & Usability
